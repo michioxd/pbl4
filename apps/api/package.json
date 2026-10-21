@@ -1,12 +1,35 @@
 {
-  "name": "@pbl4/api",
-  "module": "index.ts",
-  "type": "module",
-  "private": true,
-  "devDependencies": {
-    "@types/bun": "latest"
-  },
-  "peerDependencies": {
-    "typescript": "^5"
-  }
+    "name": "@pbl4/api",
+    "private": true,
+    "type": "module",
+    "scripts": {
+        "dev": "bun run --watch src/index.ts",
+        "start": "bun run src/index.ts",
+        "db:generate": "drizzle-kit generate",
+        "db:migrate": "bun run src/db/migrate.ts",
+        "db:seed": "bun run src/db/seed.ts",
+        "test": "bun test",
+        "typecheck": "tsc --noEmit",
+        "contracts": "tsc -p tsconfig.contracts.json",
+        "format": "prettier --write ."
+    },
+    "dependencies": {
+        "@trpc/server": "^11.0.0",
+        "drizzle-orm": "^0.43.1",
+        "hono": "^4.7.10",
+        "postgres": "^3.4.5",
+        "zod": "^3.25.28",
+        "bcryptjs": "^3.0.2",
+        "uuid": "^11.1.0"
+    },
+    "devDependencies": {
+        "@types/bcryptjs": "^2.4.6",
+        "@types/bun": "latest",
+        "@types/uuid": "^10.0.0",
+        "drizzle-kit": "^0.31.1",
+        "prettier": "^3.9.10"
+    },
+    "peerDependencies": {
+        "typescript": "^5"
+    }
 }
