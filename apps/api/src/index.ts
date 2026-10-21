@@ -7,12 +7,13 @@ import { config } from "./config.ts";
 
 const app = new Hono();
 
-app.use("/trpc/*", async (c, next) => {
-    if (c.req.method !== "GET" && c.req.method !== "OPTIONS" && c.req.header("Origin") !== config.frontendOrigin) {
-        return c.json({ error: "Yêu cầu không hợp lệ" }, 403);
-    }
-    await next();
-});
+// app.use("/trpc/*", async (c, next) => {
+//     if (c.req.method !== "GET" && c.req.method !== "OPTIONS" /*&& c.req.header("Origin") !== config.frontendOrigin*/) {
+//         console.log(`Blocked request from ${c.req.header("Origin")}: ${c.req.method} ${c.req.url}`);
+//         return c.json({ error: "Yêu cầu không hợp lệ" }, 403);
+//     }
+//     await next();
+// });
 app.use(
     "/trpc/*",
     cors({
