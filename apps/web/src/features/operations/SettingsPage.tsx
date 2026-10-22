@@ -33,7 +33,7 @@ export function SettingsPage({ canWrite }: { canWrite: boolean }) {
         queryKey: ["settings", "preferences"],
         queryFn: () => api.settings.get.query({ key: "preferences" }),
     });
-    const preferenceValue = system.data?.value;
+    const preferenceValue = system.data && !Array.isArray(system.data) ? system.data.value : undefined;
     const siteName =
         siteNameDraft ??
         (typeof preferenceValue === "object" &&

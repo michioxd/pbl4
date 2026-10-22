@@ -1,4 +1,4 @@
-import { useState } from "react";
+import { useEffect, useState } from "react";
 import { useMutation, useQuery } from "@tanstack/react-query";
 import {
     Alert,
@@ -12,7 +12,7 @@ import {
     TextField,
     Typography,
 } from "@mui/material";
-import { api, refresh } from "../../services/api";
+import { api, queryClient, realtimeApi, refresh } from "../../services/api";
 import { DataTable, Page, QueryState, Status } from "../../shared/ui";
 import { dateTime, labels } from "../../shared/format";
 const commands = {
@@ -30,13 +30,30 @@ export function DevicesPage({ canWrite }: { canWrite: boolean }) {
         [page, setPage] = useState(1),
         [deviceId, setDeviceId] = useState<string>(),
         [command, setCommand] = useState<Command>("barrier.status"),
+        [barrier, setBarrier] = useState<"ENTRY" | "EXIT">("ENTRY"),
+        [slotId, setSlotId] = useState("A-01"),
+        [occupied, setOccupied] = useState(true),
+        [rfidUid, setRfidUid] = useState("A1B2C3D4"),
+        [rfidDirection, setRfidDirection] = useState<"ENTRY" | "EXIT">("ENTRY"),
+        [lcdPreset, setLcdPreset] = useState("welcome"),
+        [lcdLine1, setLcdLine1] = useState("PBL4 PARKING"),
+        [lcdLine2, setLcdLine2] = useState("WELCOME"),
+        [beepCount, setBeepCount] = useState(1),
         [confirm, setConfirm] = useState(false),
         [timeout, setTimeout] = useState(false);
     const devices = useQuery({
         queryKey: ["devices", search, page],
         queryFn: () => api.devices.list.query({ search, page }),
     });
+    useEffect(() => {
+        const subscription = realtimeApi.devices.onUpdate.subscribe(undefined, {
+            onData: () => void queryClient.invalidateQueries({ queryKey: ["devices"] }),
+            onError: (error) => console.error("[tRPC] device subscription failed:", error),
+        });
+        return () => subscription.unsubscribe();
+    }, []);
     const device = devices.data?.items.find((d) => d.id === deviceId);
+    const mqttMode = devices.data?.mode === "mqtt";
     const history = useQuery({
         queryKey: ["device-history", deviceId],
         queryFn: () => api.devices.history.query({ deviceId: deviceId!, page: 1 }),
@@ -44,14 +61,34 @@ export function DevicesPage({ canWrite }: { canWrite: boolean }) {
     });
     const send = useMutation({
         mutationFn: () =>
-            api.devices.command.mutate({ deviceId: deviceId!, command, payload: { simulateTimeout: timeout } }),
+            api.devices.command.mutate({
+                deviceId: deviceId!,
+                command,
+                payload: { ...commandPayload(), ...(!mqttMode ? { simulateTimeout: timeout } : {}) },
+            }),
         onSuccess: async () => {
             setConfirm(false);
             await refresh();
         },
     });
+    const commandPayload = () => {
+        if (command === "barrier.open" || command === "barrier.close" || command === "barrier.status")
+            return { barrier };
+        if (command === "vehicle.presence") return { slotId, occupied };
+        if (command === "rfid.read") return { uid: rfidUid.trim().toUpperCase(), direction: rfidDirection };
+        if (command === "display.show_message") return { line1: lcdLine1.slice(0, 16), line2: lcdLine2.slice(0, 16) };
+        if (command === "buzzer.beep") return { count: beepCount };
+        return {};
+    };
     return (
-        <Page title="Quản lý thiết bị" description="Trạng thái, dữ liệu cảm biến và điều khiển mô phỏng.">
+        <Page
+            title="Quản lý thiết bị"
+            description={
+                mqttMode
+                    ? "Trạng thái, dữ liệu cảm biến và điều khiển thiết bị qua MQTT."
+                    : "Trạng thái, dữ liệu cảm biến và điều khiển mô phỏng."
+            }
+        >
             <TextField
                 size="small"
                 label="Tìm thiết bị"
@@ -95,18 +132,35 @@ export function DevicesPage({ canWrite }: { canWrite: boolean }) {
                 <DialogTitle>{device?.name}</DialogTitle>
                 <DialogContent>
                     <Stack spacing={2} sx={{ pt: 1 }}>
-                        <Alert severity="info">
-                            Mô phỏng: kết quả lệnh không xác nhận trạng thái hoặc an toàn phần cứng thực.
-                        </Alert>
+                        {device && device.reportedSlots.length > 0 && (
+                            <>
+                                <Typography variant="subtitle2">
+                                    Slot thiết bị đang report ({device.reportedSlots.length})
+                                </Typography>
+                                <DataTable
+                                    rows={device.reportedSlots}
+                                    columns={[
+                                        { label: "Slot ID", render: (slot) => slot.id },
+                                        { label: "Sensor ID", render: (slot) => slot.sensorId },
+                                        {
+                                            label: "Trạng thái",
+                                            render: (slot) => (
+                                                <Status value={slot.occupied ? "OCCUPIED" : "AVAILABLE"} />
+                                            ),
+                                        },
+                                    ]}
+                                />
+                            </>
+                        )}
                         <Typography>
                             Chức năng:{" "}
                             {device?.capabilities.map((c) => commands[c as Command] ?? "Chức năng mở rộng").join(", ")}
                         </Typography>
                         {canWrite && (
-                            <Stack direction={{ xs: "column", sm: "row" }} sx={{ gap: 1 }}>
+                            <Stack spacing={1.5}>
                                 <TextField
                                     select
-                                    label="Lệnh mô phỏng"
+                                    label={mqttMode ? "Lệnh gửi đến thiết bị" : "Lệnh mô phỏng"}
                                     value={command}
                                     onChange={(e) => setCommand(e.target.value as Command)}
                                     sx={{ minWidth: 180 }}
@@ -119,19 +173,134 @@ export function DevicesPage({ canWrite }: { canWrite: boolean }) {
                                             </MenuItem>
                                         ))}
                                 </TextField>
-                                <TextField
-                                    select
-                                    label="Kết quả mô phỏng"
-                                    value={timeout ? "timeout" : "success"}
-                                    onChange={(e) => setTimeout(e.target.value === "timeout")}
-                                    sx={{ minWidth: 180 }}
-                                >
-                                    <MenuItem value="success">Thành công</MenuItem>
-                                    <MenuItem value="timeout">Hết thời gian chờ</MenuItem>
-                                </TextField>
+                                {(command === "barrier.open" ||
+                                    command === "barrier.close" ||
+                                    command === "barrier.status") && (
+                                    <TextField
+                                        select
+                                        label="Barrier"
+                                        value={barrier}
+                                        onChange={(e) => setBarrier(e.target.value as "ENTRY" | "EXIT")}
+                                    >
+                                        <MenuItem value="ENTRY">Cổng vào</MenuItem>
+                                        <MenuItem value="EXIT">Cổng ra</MenuItem>
+                                    </TextField>
+                                )}
+                                {command === "vehicle.presence" && (
+                                    <Stack direction={{ xs: "column", sm: "row" }} spacing={1}>
+                                        <TextField
+                                            label="Slot ID"
+                                            value={slotId}
+                                            onChange={(e) => setSlotId(e.target.value)}
+                                        />
+                                        <TextField
+                                            select
+                                            label="Trạng thái sensor"
+                                            value={occupied ? "occupied" : "free"}
+                                            onChange={(e) => setOccupied(e.target.value === "occupied")}
+                                        >
+                                            <MenuItem value="occupied">Có xe</MenuItem>
+                                            <MenuItem value="free">Trống</MenuItem>
+                                        </TextField>
+                                    </Stack>
+                                )}
+                                {command === "rfid.read" && (
+                                    <Stack direction={{ xs: "column", sm: "row" }} spacing={1}>
+                                        <TextField
+                                            label="RFID UID"
+                                            value={rfidUid}
+                                            onChange={(e) => setRfidUid(e.target.value)}
+                                        />
+                                        <TextField
+                                            select
+                                            label="Hướng"
+                                            value={rfidDirection}
+                                            onChange={(e) => setRfidDirection(e.target.value as "ENTRY" | "EXIT")}
+                                        >
+                                            <MenuItem value="ENTRY">Vào</MenuItem>
+                                            <MenuItem value="EXIT">Ra</MenuItem>
+                                        </TextField>
+                                    </Stack>
+                                )}
+                                {command === "display.show_message" && (
+                                    <Stack spacing={1}>
+                                        <TextField
+                                            select
+                                            label="Mẫu LCD"
+                                            value={lcdPreset}
+                                            onChange={(e) => {
+                                                const value = e.target.value;
+                                                setLcdPreset(value);
+                                                if (value === "welcome") {
+                                                    setLcdLine1("PBL4 PARKING");
+                                                    setLcdLine2("WELCOME");
+                                                } else if (value === "available") {
+                                                    setLcdLine1("SLOT AVAILABLE");
+                                                    setLcdLine2("PLEASE ENTER");
+                                                } else if (value === "full") {
+                                                    setLcdLine1("PARKING FULL");
+                                                    setLcdLine2("SORRY");
+                                                }
+                                            }}
+                                        >
+                                            <MenuItem value="welcome">Chào mừng</MenuItem>
+                                            <MenuItem value="available">Còn chỗ</MenuItem>
+                                            <MenuItem value="full">Hết chỗ</MenuItem>
+                                            <MenuItem value="custom">Tùy chọn</MenuItem>
+                                        </TextField>
+                                        <Stack direction={{ xs: "column", sm: "row" }} spacing={1}>
+                                            <TextField
+                                                label="Dòng 1 (tối đa 16 ký tự)"
+                                                value={lcdLine1}
+                                                slotProps={{ htmlInput: { maxLength: 16 } }}
+                                                onChange={(e) => {
+                                                    setLcdPreset("custom");
+                                                    setLcdLine1(e.target.value);
+                                                }}
+                                            />
+                                            <TextField
+                                                label="Dòng 2 (tối đa 16 ký tự)"
+                                                value={lcdLine2}
+                                                slotProps={{ htmlInput: { maxLength: 16 } }}
+                                                onChange={(e) => {
+                                                    setLcdPreset("custom");
+                                                    setLcdLine2(e.target.value);
+                                                }}
+                                            />
+                                        </Stack>
+                                    </Stack>
+                                )}
+                                {command === "buzzer.beep" && (
+                                    <TextField
+                                        type="number"
+                                        label="Số lần beep"
+                                        value={beepCount}
+                                        slotProps={{ htmlInput: { min: 1, max: 10 } }}
+                                        onChange={(e) =>
+                                            setBeepCount(Math.min(10, Math.max(1, Number(e.target.value) || 1)))
+                                        }
+                                    />
+                                )}
+                                {!mqttMode && (
+                                    <TextField
+                                        select
+                                        label="Kết quả mô phỏng"
+                                        value={timeout ? "timeout" : "success"}
+                                        onChange={(e) => setTimeout(e.target.value === "timeout")}
+                                        sx={{ minWidth: 180 }}
+                                    >
+                                        <MenuItem value="success">Thành công</MenuItem>
+                                        <MenuItem value="timeout">Hết thời gian chờ</MenuItem>
+                                    </TextField>
+                                )}
                                 <Button
                                     variant="contained"
-                                    disabled={send.isPending || !device?.capabilities.includes(command)}
+                                    disabled={
+                                        send.isPending ||
+                                        !device?.capabilities.includes(command) ||
+                                        (command === "rfid.read" && !rfidUid.trim()) ||
+                                        (command === "vehicle.presence" && !slotId.trim())
+                                    }
                                     onClick={() => setConfirm(true)}
                                 >
                                     Gửi lệnh
@@ -171,7 +340,9 @@ export function DevicesPage({ canWrite }: { canWrite: boolean }) {
                                                     ? "Dữ liệu cảm biến"
                                                     : e.eventType === "RFID_READ"
                                                       ? "Đọc thẻ RFID"
-                                                      : "Lệnh mô phỏng",
+                                                      : mqttMode
+                                                        ? "Lệnh MQTT"
+                                                        : "Lệnh mô phỏng",
                                         },
                                         { label: "Thời gian", render: (e) => dateTime(e.recordedAt) },
                                         {
@@ -186,6 +357,26 @@ export function DevicesPage({ canWrite }: { canWrite: boolean }) {
                                 />
                             </>
                         )}
+                        {device?.metadata !== undefined && device?.metadata !== null && (
+                            <>
+                                <Typography variant="subtitle2">Trạng thái realtime</Typography>
+                                <Typography
+                                    component="code"
+                                    variant="caption"
+                                    sx={{
+                                        whiteSpace: "pre-wrap",
+                                        m: 0,
+                                        p: 1,
+                                        fontFamily: "monospace, Courier New",
+                                        bgcolor: "action.hover",
+                                        borderRadius: 1,
+                                        display: "block",
+                                    }}
+                                >
+                                    {JSON.stringify(device.metadata, null, 2)}
+                                </Typography>
+                            </>
+                        )}
                     </Stack>
                 </DialogContent>
                 <DialogActions>
@@ -193,9 +384,10 @@ export function DevicesPage({ canWrite }: { canWrite: boolean }) {
                 </DialogActions>
             </Dialog>
             <Dialog open={confirm} onClose={() => setConfirm(false)}>
-                <DialogTitle>Xác nhận lệnh mô phỏng</DialogTitle>
+                <DialogTitle>{mqttMode ? "Xác nhận lệnh MQTT" : "Xác nhận lệnh mô phỏng"}</DialogTitle>
                 <DialogContent>
-                    {commands[command]} - {device?.name}. Không tác động thiết bị thật.
+                    {commands[command]} - {device?.name}.{" "}
+                    {mqttMode ? "Lệnh sẽ được gửi đến thiết bị thật." : "Không tác động thiết bị thật."}
                 </DialogContent>
                 <DialogActions>
                     <Button onClick={() => setConfirm(false)}>Hủy</Button>

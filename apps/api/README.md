@@ -1,5 +1,13 @@
 # api
 
+## Optional Python detector feed
+
+Set `DETECTOR_WS_URL=ws://127.0.0.1:8765/ws/detections` to connect; omit it to leave ingestion disabled. The consumer reconnects after disconnects and stops when the API server closes. Valid JSON events use `schemaVersion: 1`, `type: "license_plate_detected"`, UUID `eventId`, `camera: "entry" | "exit"`, plate such as `30A-12345`, pixel `bbox: {x1,y1,x2,y2}`, `frame: {width,height}`, optional detector `confidence` (0–1), and UTC ISO `timestamp`. OCR confidence is not inferred.
+
+When configured, the detection provider maps `entry`/`exit` to the single active database camera whose `providerCameraId` is `camera-entry`/`camera-exit`. Realtime events are preview-only: they are published through `gates.preview` and are not persisted. Only the `sessions.rfidProcess` workflow requests `/ws/recognize`, validates a fresh plate against the RFID vehicle, persists evidence, changes occupancy, calculates an exit fee, and opens the barrier. Entry rejects a full lot with `Bãi đỗ đã đầy`; exit remains allowed. `gates.detections` and `listRecentDetections` contain only explicitly recorded evidence.
+
+The consumer also keeps the latest 100 wire events for diagnostics. There is no replay: database/mapping failures are logged and are not retried; add durable delivery when lossless ingestion is required.
+
 To install dependencies:
 
 ```bash
@@ -9,7 +17,7 @@ bun install
 To run:
 
 ```bash
-bun run index.ts
+bun run start
 ```
 
 This project was created using `bun init` in bun v1.3.14. [Bun](https://bun.com) is a fast all-in-one JavaScript runtime.

@@ -1,0 +1,12 @@
+
+# MQTT credentials
+config/passwd
+config/passwd.*
+
+# Mosquitto runtime data
+data/
+log/
+
+# If using Docker named volumes, these are not in the project directory
+# Ignore local overrides
+compose.override.yaml

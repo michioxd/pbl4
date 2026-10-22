@@ -5,8 +5,39 @@ import { router, protectedProcedure, operatorProcedure } from "../../trpc/trpc.t
 import { devices, deviceCommands, deviceEvents } from "../../db/schema/index.ts";
 import { deviceGateway, deviceCapabilitySchema } from "../../integrations/devices/gateway.ts";
 import { audit } from "../audit.ts";
+import { config } from "../../config.ts";
+import { subscribeDeviceUpdates, type DeviceRealtimeUpdate } from "../../integrations/devices/gateway.ts";
+
+const reportedSlotSchema = z.object({
+    id: z.string(),
+    sensorId: z.string(),
+    occupied: z.boolean().optional(),
+});
 
 export const devicesRouter = router({
+    onUpdate: protectedProcedure.subscription(async function* ({ signal }) {
+        const abortSignal = signal ?? new AbortController().signal;
+        const queue: DeviceRealtimeUpdate[] = [];
+        let wake: (() => void) | undefined;
+        const unsubscribe = subscribeDeviceUpdates((update) => {
+            queue.push(update);
+            wake?.();
+        });
+        const onAbort = () => wake?.();
+        abortSignal.addEventListener("abort", onAbort, { once: true });
+        try {
+            while (!abortSignal.aborted) {
+                if (queue.length === 0) await new Promise<void>((resolve) => (wake = resolve));
+                while (queue.length > 0) {
+                    const update = queue.shift();
+                    if (update) yield update;
+                }
+            }
+        } finally {
+            abortSignal.removeEventListener("abort", onAbort);
+            unsubscribe();
+        }
+    }),
     list: protectedProcedure
         .input(
             z.object({
@@ -30,7 +61,16 @@ export const devicesRouter = router({
                     .offset((input.page - 1) * 20),
                 ctx.db.select({ total: count() }).from(devices).where(where),
             ]);
-            return { items, total: Number(totals[0]?.total ?? 0) };
+            return {
+                items: items.map((device) => ({
+                    ...device,
+                    reportedSlots: z
+                        .object({ slots: z.array(reportedSlotSchema) })
+                        .safeParse(device.metadata).data?.slots ?? [],
+                })),
+                total: Number(totals[0]?.total ?? 0),
+                mode: config.integrationMode,
+            };
         }),
     history: protectedProcedure
         .input(z.object({ deviceId: z.string().uuid(), page: z.number().int().positive().default(1) }))
@@ -50,7 +90,7 @@ export const devicesRouter = router({
                     .orderBy(desc(deviceEvents.recordedAt))
                     .limit(20),
             ]);
-            return { commands, events, mode: "mock" as const };
+            return { commands, events, mode: config.integrationMode };
         }),
     command: operatorProcedure
         .input(
@@ -95,15 +135,21 @@ export const devicesRouter = router({
             await ctx.db.transaction(async (tx) => {
                 await tx
                     .update(deviceCommands)
-                    .set({ status, sentAt: new Date(), completedAt: new Date(), result: { ...result, mode: "mock" } })
+                    .set({ status, sentAt: new Date(), completedAt: new Date(), result: { ...result, mode: config.integrationMode } })
                     .where(eq(deviceCommands.id, id));
                 await tx.insert(deviceEvents).values({
                     deviceId: device.id,
-                    eventType: "SIMULATED_COMMAND",
+                    eventType: config.integrationMode === "mqtt" ? "DEVICE_COMMAND" : "SIMULATED_COMMAND",
                     payload: { command: input.command, status },
                 });
             });
-            await audit(ctx, "device.command", "device", device.id, "Điều khiển mô phỏng");
-            return { commandId: row!.id, status, message: result.message, mode: "mock" as const };
+            await audit(
+                ctx,
+                "device.command",
+                "device",
+                device.id,
+                config.integrationMode === "mqtt" ? "Điều khiển thiết bị qua MQTT" : "Điều khiển mô phỏng",
+            );
+            return { commandId: row!.id, status, message: result.message, mode: config.integrationMode };
         }),
 });

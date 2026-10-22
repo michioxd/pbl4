@@ -1,4 +1,6 @@
 import { z } from "zod";
+import type { DB } from "../../db/client.ts";
+import { type DetectorWireEvent } from "./detector-ws.ts";
 export declare const boundingBoxSchema: z.ZodEffects<z.ZodObject<{
     x: z.ZodNumber;
     y: z.ZodNumber;
@@ -6,28 +8,28 @@ export declare const boundingBoxSchema: z.ZodEffects<z.ZodObject<{
     height: z.ZodNumber;
     coordinateSpace: z.ZodLiteral<"normalized">;
 }, "strip", z.ZodTypeAny, {
-    x: number;
-    y: number;
     width: number;
     height: number;
+    x: number;
+    y: number;
     coordinateSpace: "normalized";
 }, {
-    x: number;
-    y: number;
     width: number;
     height: number;
+    x: number;
+    y: number;
     coordinateSpace: "normalized";
 }>, {
-    x: number;
-    y: number;
     width: number;
     height: number;
+    x: number;
+    y: number;
     coordinateSpace: "normalized";
 }, {
-    x: number;
-    y: number;
     width: number;
     height: number;
+    x: number;
+    y: number;
     coordinateSpace: "normalized";
 }>;
 export declare const plateDetectionEventSchema: z.ZodObject<{
@@ -44,28 +46,28 @@ export declare const plateDetectionEventSchema: z.ZodObject<{
         height: z.ZodNumber;
         coordinateSpace: z.ZodLiteral<"normalized">;
     }, "strip", z.ZodTypeAny, {
-        x: number;
-        y: number;
         width: number;
         height: number;
+        x: number;
+        y: number;
         coordinateSpace: "normalized";
     }, {
-        x: number;
-        y: number;
         width: number;
         height: number;
+        x: number;
+        y: number;
         coordinateSpace: "normalized";
     }>, {
-        x: number;
-        y: number;
         width: number;
         height: number;
+        x: number;
+        y: number;
         coordinateSpace: "normalized";
     }, {
-        x: number;
-        y: number;
         width: number;
         height: number;
+        x: number;
+        y: number;
         coordinateSpace: "normalized";
     }>>;
     snapshotUrl: z.ZodOptional<z.ZodEffects<z.ZodString, string, string>>;
@@ -74,10 +76,10 @@ export declare const plateDetectionEventSchema: z.ZodObject<{
     plateNumber: string | null;
     confidence: number;
     boundingBox: {
-        x: number;
-        y: number;
         width: number;
         height: number;
+        x: number;
+        y: number;
         coordinateSpace: "normalized";
     } | null;
     capturedAt: string;
@@ -89,10 +91,10 @@ export declare const plateDetectionEventSchema: z.ZodObject<{
     plateNumber: string | null;
     confidence: number;
     boundingBox: {
-        x: number;
-        y: number;
         width: number;
         height: number;
+        x: number;
+        y: number;
         coordinateSpace: "normalized";
     } | null;
     capturedAt: string;
@@ -111,8 +113,35 @@ export interface PlateDetectionProvider {
     listRecentDetections(input: DetectionQuery): Promise<PlateDetectionEvent[]>;
     normalizeExternalEvent(payload: unknown): PlateDetectionEvent;
 }
+export type FreshRecognition = {
+    detection: DetectorWireEvent;
+    snapshot: {
+        mimeType: "image/jpeg";
+        base64: string;
+    };
+};
+export declare function subscribePlatePreviews(listener: (event: PlateDetectionEvent) => void): () => void;
 export declare class MockDetectionProvider implements PlateDetectionProvider {
     listRecentDetections(_input: DetectionQuery): Promise<PlateDetectionEvent[]>;
     normalizeExternalEvent(payload: unknown): PlateDetectionEvent;
 }
-export declare const detectionProvider: PlateDetectionProvider;
+export declare function normalizeDetectorEvent(payload: unknown, cameraId: string): PlateDetectionEvent;
+export declare class DetectorDetectionProvider implements PlateDetectionProvider {
+    private consumer?;
+    private db?;
+    private url?;
+    private readonly cameraCache;
+    private readonly previewStats;
+    start(db: DB, url: string): void;
+    stop(): void;
+    ingest(wire: DetectorWireEvent): Promise<void>;
+    private publishPreview;
+    getLatestDetection(camera: "entry" | "exit"): DetectorWireEvent | undefined;
+    captureAndRecognize(camera: "entry" | "exit"): Promise<FreshRecognition>;
+    listRecentDetections(input: DetectionQuery): Promise<PlateDetectionEvent[]>;
+    normalizeExternalEvent(payload: unknown): PlateDetectionEvent;
+}
+export declare const detectionProvider: MockDetectionProvider | DetectorDetectionProvider;
+export declare function captureAndRecognize(camera: "entry" | "exit"): Promise<FreshRecognition>;
+export declare function getLatestRealtimeDetection(camera: "entry" | "exit"): DetectorWireEvent | undefined;
+export declare function resolvePlateDetection(camera: "entry" | "exit"): Promise<DetectorWireEvent>;

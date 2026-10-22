@@ -11,6 +11,7 @@ const ZONE_B_ID = "20000000-0000-0000-0000-000000000002";
 const GATE_ENTRY_ID = "30000000-0000-0000-0000-000000000001";
 const GATE_EXIT_ID = "30000000-0000-0000-0000-000000000002";
 const CAMERA_ID = "40000000-0000-0000-0000-000000000001";
+const EXIT_CAMERA_ID = "40000000-0000-0000-0000-000000000002";
 const CAR_PRICE_ID = "50000000-0000-0000-0000-000000000001";
 const BIKE_PRICE_ID = "50000000-0000-0000-0000-000000000002";
 const DEVICE_ID = "80000000-0000-0000-0000-000000000001";
@@ -86,8 +87,24 @@ await db.transaction(async (tx) => {
     await tx.execute(
         sql`INSERT INTO gates (id,lot_id,name,type,status,is_active) VALUES (${GATE_ENTRY_ID},${LOT_ID},'Cổng vào chính','ENTRY','OPEN',true),(${GATE_EXIT_ID},${LOT_ID},'Cổng ra chính','EXIT','OPEN',true) ON CONFLICT DO NOTHING`,
     );
+    await tx.execute(sql`
+      UPDATE cameras
+      SET provider_camera_id = CASE provider_camera_id
+        WHEN 'seed-camera-entry' THEN 'camera-entry'
+        WHEN 'seed-camera-exit' THEN 'camera-exit'
+        ELSE provider_camera_id
+      END
+      WHERE provider_camera_id IN ('seed-camera-entry', 'seed-camera-exit')
+    `);
     await tx.execute(
-        sql`INSERT INTO cameras (id,gate_id,name,provider_camera_id,is_active) VALUES (${CAMERA_ID},${GATE_ENTRY_ID},'Camera cổng vào','seed-camera-entry',true) ON CONFLICT DO NOTHING`,
+        sql`INSERT INTO cameras (id,gate_id,name,provider_camera_id,is_active) VALUES
+      (${CAMERA_ID},${GATE_ENTRY_ID},'Camera cổng vào','camera-entry',true),
+      (${EXIT_CAMERA_ID},${GATE_EXIT_ID},'Camera cổng ra','camera-exit',true)
+      ON CONFLICT (id) DO UPDATE SET
+        gate_id = EXCLUDED.gate_id,
+        name = EXCLUDED.name,
+        provider_camera_id = EXCLUDED.provider_camera_id,
+        is_active = EXCLUDED.is_active`,
     );
     await tx.execute(sql`INSERT INTO vehicles (id,license_plate,normalized_plate,vehicle_type,owner_name,owner_phone,status) VALUES
       ('70000000-0000-0000-0000-000000000001','51G-12345','51G12345','CAR','Nguyễn Văn An','0901234567','ACTIVE'),
@@ -125,7 +142,7 @@ await db.transaction(async (tx) => {
         await tx.execute(sql`
       INSERT INTO plate_detections (id,external_event_id,camera_id,gate_id,plate_number,confidence,bounding_box,snapshot_url,captured_at,verified,verified_by,verified_at,verification_reason) VALUES
         (${detectionIn},${`seed-entry-${h.n}`},${CAMERA_ID},${GATE_ENTRY_ID},${h.plate},'0.97','{"x":0.18,"y":0.42,"width":0.31,"height":0.14}',${`/seed/plates/${h.plate}-entry.jpg`},${h.entry}::timestamptz,true,${OPERATOR_ID},${h.entry}::timestamptz,'Dữ liệu mẫu'),
-        (${detectionOut},${`seed-exit-${h.n}`},${CAMERA_ID},${GATE_EXIT_ID},${h.plate},'0.96','{"x":0.2,"y":0.41,"width":0.3,"height":0.15}',${`/seed/plates/${h.plate}-exit.jpg`},${h.exit}::timestamptz,true,${OPERATOR_ID},${h.exit}::timestamptz,'Dữ liệu mẫu') ON CONFLICT DO NOTHING`);
+        (${detectionOut},${`seed-exit-${h.n}`},${EXIT_CAMERA_ID},${GATE_EXIT_ID},${h.plate},'0.96','{"x":0.2,"y":0.41,"width":0.3,"height":0.15}',${`/seed/plates/${h.plate}-exit.jpg`},${h.exit}::timestamptz,true,${OPERATOR_ID},${h.exit}::timestamptz,'Dữ liệu mẫu') ON CONFLICT DO NOTHING`);
         await tx.execute(sql`INSERT INTO parking_sessions (id,lot_id,license_plate,vehicle_type,entry_gate_id,exit_gate_id,space_id,entry_detection_id,exit_detection_id,entry_time,exit_time,status,pricing_rule_id,pricing_snapshot,calculated_fee_vnd,final_fee_vnd,notes,created_by,created_at,updated_at) VALUES
         (${session},${LOT_ID},${h.plate},${h.bike ? "MOTORBIKE" : "CAR"},${GATE_ENTRY_ID},${GATE_EXIT_ID},${h.space},${detectionIn},${detectionOut},${h.entry}::timestamptz,${h.exit}::timestamptz,'COMPLETED',${price},${JSON.stringify(snapshot)}::jsonb,${h.fee},${h.fee},'Phiên lịch sử mẫu',${OPERATOR_ID},${h.entry}::timestamptz,${h.exit}::timestamptz) ON CONFLICT DO NOTHING`);
         await tx.execute(sql`INSERT INTO payments (id,session_id,idempotency_key,amount_vnd,method,status,provider_ref,processed_by,processed_at,created_at) VALUES

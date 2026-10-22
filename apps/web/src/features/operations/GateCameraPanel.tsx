@@ -1,7 +1,7 @@
-import { useState } from "react";
+import { useEffect, useState } from "react";
 import { useQuery } from "@tanstack/react-query";
-import { Alert, MenuItem, Stack, TextField, Typography } from "@mui/material";
-import { api } from "../../services/api";
+import { Alert, Box, Chip, Grid, MenuItem, Stack, TextField, Typography } from "@mui/material";
+import { api, realtimeApi } from "../../services/api";
 import { Panel, QueryState, Status } from "../../shared/ui";
 import { dateTime } from "../../shared/format";
 import { CameraPreview } from "./CameraPreview";
@@ -32,22 +32,78 @@ export function GateCameraPanel({
         queryFn: () => api.gates.stream.query({ cameraId: camera!.id }),
         enabled: !!camera,
     });
-    const detections = useQuery({
-        queryKey: ["gate-preview-detections", gate?.id],
-        queryFn: () => api.gates.detections.query({ gateId: gate!.id, page: 1 }),
-        enabled: !!gate,
-        refetchInterval: 1000,
-    });
-    const latest = detections.data?.items.find((d) => d.cameraId === camera?.id);
+    const cameraId = camera?.id;
+    const [preview, setPreview] = useState<{
+        cameraId: string;
+        capturedAt: string;
+        plateNumber: string | null;
+        confidence: number;
+        boundingBox: unknown;
+    } | null>(null);
+    const [now, setNow] = useState(() => Date.now());
+    const [previewError, setPreviewError] = useState(false);
+    const [rfidStatus, setRfidStatus] = useState<{
+        direction: "ENTRY" | "EXIT";
+        uid: string;
+        member: boolean;
+        plate: string | null;
+        entryPlate?: string | null;
+        feeVnd: number | null;
+        durationMinutes?: number | null;
+        accepted: boolean;
+        message: string;
+        occurredAt: string;
+    } | null>(null);
+    useEffect(() => {
+        if (!cameraId) return;
+        const subscription = realtimeApi.gates.preview.subscribe(undefined, {
+            onData: (event) => {
+                if (event.cameraId === cameraId) {
+                    setPreview(event);
+                    setNow(Date.now());
+                    setPreviewError(false);
+                }
+            },
+            onError: () => setPreviewError(true),
+        });
+        return () => {
+            subscription.unsubscribe();
+            setPreview(null);
+            setPreviewError(false);
+        };
+    }, [cameraId]);
+
+    useEffect(() => {
+        if (!gate?.id) return;
+        const subscription = realtimeApi.gates.rfidStatus.subscribe(
+            { gateId: gate.id },
+            { onData: setRfidStatus, onError: () => setRfidStatus(null) },
+        );
+        return () => {
+            subscription.unsubscribe();
+            setRfidStatus(null);
+        };
+    }, [gate?.id]);
+
+    useEffect(() => {
+        const timer = window.setInterval(() => setNow(Date.now()), 500);
+        return () => window.clearInterval(timer);
+    }, []);
+
+    const previewAge = preview ? now - Date.parse(preview.capturedAt) : Number.POSITIVE_INFINITY;
+    const latest =
+        preview?.cameraId === cameraId && Number.isFinite(previewAge) && previewAge >= -1000 && previewAge < 3000
+            ? preview
+            : null;
     return (
-        <Panel title={title}>
+        <Panel>
             <Stack spacing={2}>
                 {!gate ? (
                     <Alert severity="warning">Chưa cấu hình {direction === "ENTRY" ? "cổng vào" : "cổng ra"}.</Alert>
                 ) : (
                     <>
                         <Stack direction="row" sx={{ alignItems: "center", justifyContent: "space-between", gap: 1 }}>
-                            <Typography variant="subtitle2">{gate.name}</Typography>
+                            <Typography variant="subtitle2">{title ? `${title} (${gate.name})` : gate.name}</Typography>
                             <Status value={gate.status} />
                         </Stack>
                         {choices.length > 1 && (
@@ -91,7 +147,8 @@ export function GateCameraPanel({
                 <CameraPreview
                     key={camera?.id ?? direction}
                     cameraId={camera?.id ?? ""}
-                    detections={detections.data?.items ?? []}
+                    streamUrl={stream.data?.access?.streamUrl ?? null}
+                    detections={latest ? [latest] : []}
                     message={
                         !gate
                             ? "Chưa cấu hình cổng"
@@ -104,25 +161,126 @@ export function GateCameraPanel({
                                   : "Chưa kết nối luồng video camera"
                     }
                 />
+                {rfidStatus && (
+                    <Alert severity={rfidStatus.accepted ? "success" : "error"} sx={{ mt: 1 }}>
+                        <Stack spacing={1}>
+                            <Stack
+                                direction="row"
+                                spacing={1}
+                                sx={{ alignItems: "center", flexWrap: "wrap", gap: 0.5 }}
+                            >
+                                <Chip
+                                    size="small"
+                                    label={rfidStatus.direction === "ENTRY" ? "CỔNG VÀO" : "CỔNG RA"}
+                                    color={rfidStatus.direction === "ENTRY" ? "primary" : "secondary"}
+                                />
+                                <Chip
+                                    size="small"
+                                    label={rfidStatus.member ? "THÀNH VIÊN" : "KHÁCH VÃNG LAI"}
+                                    color={rfidStatus.member ? "success" : "default"}
+                                    variant="outlined"
+                                />
+                                <Chip
+                                    size="small"
+                                    label={rfidStatus.accepted ? "BARRIER ĐÃ MỞ" : "TỪ CHỐI"}
+                                    color={rfidStatus.accepted ? "success" : "error"}
+                                />
+                            </Stack>
+
+                            <Typography variant="body2">
+                                Thẻ RFID: <strong>{rfidStatus.uid}</strong>
+                            </Typography>
+
+                            {rfidStatus.direction === "EXIT" ? (
+                                <Box
+                                    sx={{
+                                        p: 1,
+                                        bgcolor: "background.paper",
+                                        borderRadius: 1,
+                                        border: 1,
+                                        borderColor: "divider",
+                                    }}
+                                >
+                                    <Typography variant="caption" color="textSecondary">
+                                        ĐỐI CHIẾU BIỂN SỐ LÚC RA & VÀO:
+                                    </Typography>
+                                    <Grid container spacing={1} sx={{ mt: 0.5, alignItems: "center" }}>
+                                        <Grid size={{ xs: 5 }}>
+                                            <Typography variant="caption" color="textSecondary">
+                                                Lúc vào (Entry)
+                                            </Typography>
+                                            <Typography variant="body2" color="primary.main">
+                                                {rfidStatus.entryPlate ?? "Chưa ghi nhận"}
+                                            </Typography>
+                                        </Grid>
+                                        <Grid size={{ xs: 2 }} sx={{ textAlign: "center" }}>
+                                            {rfidStatus.entryPlate &&
+                                            rfidStatus.plate &&
+                                            (rfidStatus.entryPlate.replace(/[^A-Z0-9]/gi, "") ===
+                                                rfidStatus.plate.replace(/[^A-Z0-9]/gi, "") ||
+                                                rfidStatus.accepted) ? (
+                                                <Chip label="Khớp" color="success" size="small" />
+                                            ) : (
+                                                <Chip label="Không khớp" color="error" size="small" />
+                                            )}
+                                        </Grid>
+                                        <Grid size={{ xs: 5 }} sx={{ textAlign: "right" }}>
+                                            <Typography variant="caption" color="text.secondary">
+                                                Lúc ra (Exit)
+                                            </Typography>
+                                            <Typography
+                                                variant="body2"
+                                                color={rfidStatus.accepted ? "success.main" : "error.main"}
+                                            >
+                                                {rfidStatus.plate ?? "Không phát hiện"}
+                                            </Typography>
+                                        </Grid>
+                                    </Grid>
+                                </Box>
+                            ) : (
+                                <Typography variant="body2">
+                                    Biển số xe: <strong>{rfidStatus.plate ?? "Không phát hiện"}</strong>
+                                </Typography>
+                            )}
+
+                            {rfidStatus.direction === "EXIT" && (
+                                <Typography variant="body2">
+                                    Phí gửi xe:{" "}
+                                    <strong>
+                                        {rfidStatus.member
+                                            ? "0 VND (Miễn phí thành viên)"
+                                            : rfidStatus.feeVnd !== null
+                                              ? `${rfidStatus.feeVnd.toLocaleString("vi-VN")} VND`
+                                              : "Chưa tính"}
+                                    </strong>
+                                    {rfidStatus.durationMinutes !== null &&
+                                        rfidStatus.durationMinutes !== undefined && (
+                                            <span> ({rfidStatus.durationMinutes} phút)</span>
+                                        )}
+                                </Typography>
+                            )}
+
+                            <Typography variant="body2">{rfidStatus.message}</Typography>
+                            <Typography variant="caption" color="text.secondary">
+                                {dateTime(rfidStatus.occurredAt)}
+                            </Typography>
+                        </Stack>
+                    </Alert>
+                )}
                 {camera && (
                     <>
-                        <Typography variant="body2">{camera.name}</Typography>
                         <QueryState pending={stream.isPending} error={stream.error} retry={stream.refetch} />
-                        {stream.data && (
+                        {/* {stream.data && (
                             <Alert severity="info">
                                 {stream.data.access
-                                    ? "Đã có thông tin WebRTC. Cần adapter phát video theo giao thức của máy chủ camera."
-                                    : "Chưa cấu hình luồng WebRTC - Chế độ mô phỏng"}
+                                    ? "WebSocket đã sẵn sàng"
+                                    : "Chưa cấu hình luồng WebSocket"}
                             </Alert>
-                        )}
+                        )} */}
                     </>
                 )}
                 {!gate?.isActive && gate && <Alert severity="warning">Cổng đang ngừng hoạt động.</Alert>}
-                <QueryState
-                    pending={!!gate && detections.isPending}
-                    error={detections.error}
-                    retry={detections.refetch}
-                />
+                {previewError && <Alert severity="warning">Không thể nhận dữ liệu nhận diện realtime.</Alert>}
                 <Typography variant="body2">
                     Biển số gần nhất: <strong>{latest?.plateNumber ?? "Chưa nhận diện"}</strong>
                 </Typography>

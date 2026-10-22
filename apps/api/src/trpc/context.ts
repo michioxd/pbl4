@@ -3,6 +3,8 @@ import { and, eq, gt } from "drizzle-orm";
 import { createHash } from "node:crypto";
 import { db } from "../db/client.ts";
 import { sessions, users } from "../db/schema/index.ts";
+import type { IncomingMessage } from "node:http";
+import type { CreateExpressContextOptions } from "@trpc/server/adapters/express";
 
 export const SESSION_COOKIE = "session";
 export const hashSessionToken = (token: string) => createHash("sha256").update(token).digest("hex");
@@ -58,4 +60,30 @@ export async function createContext({ req, resHeaders }: FetchCreateContextFnOpt
     }
 
     return { db, user, sessionHash, req, resHeaders };
+}
+
+export async function createWebSocketContext(req: IncomingMessage): Promise<Context> {
+    const headers = new Headers();
+    if (req.headers.cookie) headers.set("cookie", req.headers.cookie);
+    return createContext({
+        req: new Request("http://localhost/trpc", { headers }),
+        resHeaders: headers,
+        info: {} as FetchCreateContextFnOptions["info"],
+    });
+}
+
+export async function createExpressContext({ req }: CreateExpressContextOptions): Promise<Context> {
+    const headers = new Headers();
+    for (const [key, value] of Object.entries(req.headers)) {
+        if (typeof value === "string") headers.set(key, value);
+        else if (Array.isArray(value)) headers.set(key, value.join(", "));
+    }
+    return createContext({
+        req: new Request(`${req.protocol}://${req.get("host")}${req.originalUrl}`, {
+            method: req.method,
+            headers,
+        }),
+        resHeaders: new Headers(),
+        info: {} as FetchCreateContextFnOptions["info"],
+    });
 }

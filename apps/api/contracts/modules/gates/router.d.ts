@@ -1,4 +1,5 @@
 import { z } from "zod";
+import { type RfidProcessStatus } from "../sessions/rfid-events.ts";
 export declare const gatesRouter: import("@trpc/server").TRPCBuiltRouter<{
     ctx: import("../../trpc/context.ts").Context;
     meta: object;
@@ -15,6 +16,33 @@ export declare const gatesRouter: import("@trpc/server").TRPCBuiltRouter<{
     };
     transformer: false;
 }, import("@trpc/server").TRPCDecorateCreateRouterOptions<{
+    rfidStatus: import("@trpc/server").TRPCSubscriptionProcedure<{
+        input: {
+            gateId: string;
+        };
+        output: AsyncIterable<RfidProcessStatus, void, any>;
+        meta: object;
+    }>;
+    preview: import("@trpc/server").TRPCSubscriptionProcedure<{
+        input: void;
+        output: AsyncIterable<{
+            cameraId: string;
+            plateNumber: string | null;
+            confidence: number;
+            boundingBox: {
+                width: number;
+                height: number;
+                x: number;
+                y: number;
+                coordinateSpace: "normalized";
+            } | null;
+            capturedAt: string;
+            schemaVersion: 1;
+            eventId: string;
+            snapshotUrl?: string | undefined;
+        }, void, any>;
+        meta: object;
+    }>;
     list: import("@trpc/server").TRPCQueryProcedure<{
         input: {
             search?: string | undefined;
@@ -96,8 +124,8 @@ export declare const gatesRouter: import("@trpc/server").TRPCBuiltRouter<{
         output: {
             mode: "mock";
             access: {
-                protocol: "webrtc";
-                playbackUrl: string;
+                protocol: "websocket";
+                streamUrl: string;
                 expiresAt?: string | undefined;
                 metadata?: Record<string, unknown> | undefined;
             } | null;
@@ -114,10 +142,10 @@ export declare const gatesRouter: import("@trpc/server").TRPCBuiltRouter<{
             plateNumber: string | null;
             confidence: number;
             boundingBox: {
-                x: number;
-                y: number;
                 width: number;
                 height: number;
+                x: number;
+                y: number;
                 coordinateSpace: "normalized";
             } | null;
             capturedAt: string;

@@ -11,6 +11,14 @@ function requiredInProduction(name: string, fallback?: string): string {
 export const config = {
     production,
     integrationMode: process.env.INTEGRATION_MODE ?? "mock",
+    mqttUrl: process.env.MQTT_URL ?? Bun.env.MQTT_URL ?? "mqtt://127.0.0.1:1883",
+    mqttUsername: process.env.MQTT_USERNAME ?? Bun.env.MQTT_USERNAME,
+    mqttPassword: process.env.MQTT_PASSWORD ?? Bun.env.MQTT_PASSWORD,
+    mqttTopicPrefix: process.env.MQTT_TOPIC_PREFIX ?? Bun.env.MQTT_TOPIC_PREFIX ?? "pbl4",
+    cameraMode: process.env.CAMERA_MODE ?? Bun.env.CAMERA_MODE ?? "mock",
+    cameraRelayUrl: process.env.CAMERA_RELAY_URL ?? Bun.env.CAMERA_RELAY_URL ?? "http://127.0.0.1:8080",
+    cameraRelayToken: process.env.CAMERA_RELAY_TOKEN ?? Bun.env.CAMERA_RELAY_TOKEN,
+    detectorWsUrl: process.env.DETECTOR_WS_URL ?? Bun.env.DETECTOR_WS_URL,
     port: Number(process.env.PORT ?? Bun.env.PORT ?? 3000),
     frontendOrigin: requiredInProduction("FRONTEND_ORIGIN", "http://localhost:5173"),
 };
@@ -35,7 +43,12 @@ if (
 )
     throw new Error("FRONTEND_ORIGIN must be a valid origin; production requires HTTPS");
 
-if (config.integrationMode !== "mock")
-    throw new Error(
-        "INTEGRATION_MODE currently supports only mock; implement a real adapter before enabling another mode",
-    );
+if (!["mock", "mqtt"].includes(config.integrationMode)) throw new Error("INTEGRATION_MODE must be either mock or mqtt");
+
+if (!["mock", "rust"].includes(config.cameraMode)) throw new Error("CAMERA_MODE must be either mock or rust");
+
+if (config.detectorWsUrl) {
+    const url = new URL(config.detectorWsUrl);
+    if (!["ws:", "wss:"].includes(url.protocol) || url.username || url.password)
+        throw new Error("DETECTOR_WS_URL must be a ws:// or wss:// URL without credentials");
+}

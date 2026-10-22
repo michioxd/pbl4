@@ -1,4 +1,5 @@
 import { z } from "zod";
+import { type DeviceRealtimeUpdate } from "../../integrations/devices/gateway.ts";
 export declare const devicesRouter: import("@trpc/server").TRPCBuiltRouter<{
     ctx: import("../../trpc/context.ts").Context;
     meta: object;
@@ -15,6 +16,11 @@ export declare const devicesRouter: import("@trpc/server").TRPCBuiltRouter<{
     };
     transformer: false;
 }, import("@trpc/server").TRPCDecorateCreateRouterOptions<{
+    onUpdate: import("@trpc/server").TRPCSubscriptionProcedure<{
+        input: void;
+        output: AsyncIterable<DeviceRealtimeUpdate, void, any>;
+        meta: object;
+    }>;
     list: import("@trpc/server").TRPCQueryProcedure<{
         input: {
             search?: string | undefined;
@@ -23,6 +29,11 @@ export declare const devicesRouter: import("@trpc/server").TRPCBuiltRouter<{
         };
         output: {
             items: {
+                reportedSlots: {
+                    id: string;
+                    sensorId: string;
+                    occupied?: boolean | undefined;
+                }[];
                 id: string;
                 gateId: string | null;
                 name: string;
@@ -38,6 +49,7 @@ export declare const devicesRouter: import("@trpc/server").TRPCBuiltRouter<{
                 updatedAt: Date;
             }[];
             total: number;
+            mode: string;
         };
         meta: object;
     }>;
@@ -68,21 +80,21 @@ export declare const devicesRouter: import("@trpc/server").TRPCBuiltRouter<{
                 payload: unknown;
                 recordedAt: Date;
             }[];
-            mode: "mock";
+            mode: string;
         };
         meta: object;
     }>;
     command: import("@trpc/server").TRPCMutationProcedure<{
         input: {
             deviceId: string;
-            command: "rfid.read" | "vehicle.presence" | "barrier.open" | "barrier.close" | "barrier.status" | "display.show_message" | "buzzer.beep";
+            command: "display.show_message" | "rfid.read" | "vehicle.presence" | "barrier.open" | "barrier.close" | "barrier.status" | "buzzer.beep";
             payload?: Record<string, unknown> | undefined;
         };
         output: {
             commandId: string;
             status: "COMPLETED" | "FAILED" | "TIMEOUT";
             message: string | undefined;
-            mode: "mock";
+            mode: string;
         };
         meta: object;
     }>;

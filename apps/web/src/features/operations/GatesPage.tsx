@@ -46,10 +46,10 @@ export function GatesPage({ canWrite }: { canWrite: boolean }) {
             <QueryState pending={gates.isPending} error={gates.error} retry={gates.refetch} />
             <Grid container spacing={2}>
                 <Grid size={{ xs: 12, md: 6 }}>
-                    <GateCameraPanel title="Camera cổng vào" direction="ENTRY" gates={gates.data?.items ?? []} />
+                    <GateCameraPanel direction="ENTRY" gates={gates.data?.items ?? []} />
                 </Grid>
                 <Grid size={{ xs: 12, md: 6 }}>
-                    <GateCameraPanel title="Camera cổng ra" direction="EXIT" gates={gates.data?.items ?? []} />
+                    <GateCameraPanel direction="EXIT" gates={gates.data?.items ?? []} />
                 </Grid>
             </Grid>
             <Typography variant="h6">Lịch sử nhận diện</Typography>

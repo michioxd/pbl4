@@ -496,6 +496,15 @@ export declare const appRouter: import("@trpc/server").TRPCBuiltRouter<{
             };
             meta: object;
         }>;
+        rfidProcess: import("@trpc/server").TRPCMutationProcedure<{
+            input: {
+                gateId: string;
+                direction: "ENTRY" | "EXIT";
+                uid: string;
+            };
+            output: import("../modules/sessions/rfid-service.ts").HandleRfidScanResult;
+            meta: object;
+        }>;
         quote: import("@trpc/server").TRPCQueryProcedure<{
             input: {
                 sessionId: string;
@@ -607,6 +616,33 @@ export declare const appRouter: import("@trpc/server").TRPCBuiltRouter<{
         };
         transformer: false;
     }, import("@trpc/server").TRPCDecorateCreateRouterOptions<{
+        rfidStatus: import("@trpc/server").TRPCSubscriptionProcedure<{
+            input: {
+                gateId: string;
+            };
+            output: AsyncIterable<import("../modules/sessions/rfid-events.ts").RfidProcessStatus, void, any>;
+            meta: object;
+        }>;
+        preview: import("@trpc/server").TRPCSubscriptionProcedure<{
+            input: void;
+            output: AsyncIterable<{
+                cameraId: string;
+                plateNumber: string | null;
+                confidence: number;
+                boundingBox: {
+                    width: number;
+                    height: number;
+                    x: number;
+                    y: number;
+                    coordinateSpace: "normalized";
+                } | null;
+                capturedAt: string;
+                schemaVersion: 1;
+                eventId: string;
+                snapshotUrl?: string | undefined;
+            }, void, any>;
+            meta: object;
+        }>;
         list: import("@trpc/server").TRPCQueryProcedure<{
             input: {
                 search?: string | undefined;
@@ -688,8 +724,8 @@ export declare const appRouter: import("@trpc/server").TRPCBuiltRouter<{
             output: {
                 mode: "mock";
                 access: {
-                    protocol: "webrtc";
-                    playbackUrl: string;
+                    protocol: "websocket";
+                    streamUrl: string;
                     expiresAt?: string | undefined;
                     metadata?: Record<string, unknown> | undefined;
                 } | null;
@@ -706,10 +742,10 @@ export declare const appRouter: import("@trpc/server").TRPCBuiltRouter<{
                 plateNumber: string | null;
                 confidence: number;
                 boundingBox: {
-                    x: number;
-                    y: number;
                     width: number;
                     height: number;
+                    x: number;
+                    y: number;
                     coordinateSpace: "normalized";
                 } | null;
                 capturedAt: string;
@@ -751,6 +787,11 @@ export declare const appRouter: import("@trpc/server").TRPCBuiltRouter<{
         };
         transformer: false;
     }, import("@trpc/server").TRPCDecorateCreateRouterOptions<{
+        onUpdate: import("@trpc/server").TRPCSubscriptionProcedure<{
+            input: void;
+            output: AsyncIterable<import("../integrations/devices/gateway.ts").DeviceRealtimeUpdate, void, any>;
+            meta: object;
+        }>;
         list: import("@trpc/server").TRPCQueryProcedure<{
             input: {
                 search?: string | undefined;
@@ -759,6 +800,11 @@ export declare const appRouter: import("@trpc/server").TRPCBuiltRouter<{
             };
             output: {
                 items: {
+                    reportedSlots: {
+                        id: string;
+                        sensorId: string;
+                        occupied?: boolean | undefined;
+                    }[];
                     id: string;
                     gateId: string | null;
                     name: string;
@@ -774,6 +820,7 @@ export declare const appRouter: import("@trpc/server").TRPCBuiltRouter<{
                     updatedAt: Date;
                 }[];
                 total: number;
+                mode: string;
             };
             meta: object;
         }>;
@@ -804,21 +851,21 @@ export declare const appRouter: import("@trpc/server").TRPCBuiltRouter<{
                     payload: unknown;
                     recordedAt: Date;
                 }[];
-                mode: "mock";
+                mode: string;
             };
             meta: object;
         }>;
         command: import("@trpc/server").TRPCMutationProcedure<{
             input: {
                 deviceId: string;
-                command: "rfid.read" | "vehicle.presence" | "barrier.open" | "barrier.close" | "barrier.status" | "display.show_message" | "buzzer.beep";
+                command: "display.show_message" | "rfid.read" | "vehicle.presence" | "barrier.open" | "barrier.close" | "barrier.status" | "buzzer.beep";
                 payload?: Record<string, unknown> | undefined;
             };
             output: {
                 commandId: string;
                 status: "COMPLETED" | "FAILED" | "TIMEOUT";
                 message: string | undefined;
-                mode: "mock";
+                mode: string;
             };
             meta: object;
         }>;
