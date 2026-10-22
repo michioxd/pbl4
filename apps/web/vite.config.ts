@@ -8,6 +8,11 @@ export default defineConfig({
         proxy: {
             "/trpc": "http://localhost:3000",
             "/health": "http://localhost:3000",
+            "/detector": {
+                target: "http://localhost:8000",
+                changeOrigin: true,
+                rewrite: (path) => path.replace(/^\/detector/, ""),
+            },
         },
         host: true,
     },

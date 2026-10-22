@@ -14,6 +14,7 @@ import {
     vehicles,
 } from "../../db/schema/index.ts";
 import { paymentProvider } from "../../integrations/payments/provider.ts";
+import { hardwareController } from "../../integrations/devices/hardware-controller.ts";
 import { calculateFeeVnd, type PricingSnapshot } from "./pricing.ts";
 import { assertValidTransition, sessionStatusSchema } from "./state-machine.ts";
 import { manualSessionProcedures } from "./manual-exit.ts";
@@ -200,6 +201,16 @@ export const sessionsRouter = router({
                         .set({ status: "OCCUPIED", updatedAt: new Date() })
                         .where(eq(parkingSpaces.id, place.space.id));
                     await tx.insert(auditLogs).values(auditValues(ctx.user, "SESSION_CREATED", row!.id));
+                    setTimeout(async () => {
+                        const counts = await hardwareController.getParkingCounts();
+                        hardwareController.sendLcdMessage(1, [
+                            "== XE VAO HOP LE ==",
+                            `BS: ${licensePlate}`,
+                            `VI TRI DO: ${place.space.code}`,
+                            `TRONG: ${counts.available}/${counts.total} CHO`,
+                        ]);
+                        await hardwareController.sendBarrierCommand("ENTRY", "OPEN", 6000);
+                    }, 10);
                     return { id: row!.id };
                 });
             } catch (error) {
@@ -401,6 +412,22 @@ export const sessionsRouter = router({
                     .set({ status: "AVAILABLE", updatedAt: new Date() })
                     .where(and(eq(parkingSpaces.id, session.spaceId), eq(parkingSpaces.status, "OCCUPIED")));
             await tx.insert(auditLogs).values(auditValues(ctx.user, "SESSION_COMPLETED", session.id));
+            setTimeout(async () => {
+                const counts = await hardwareController.getParkingCounts();
+                hardwareController.sendLcdMessage(2, [
+                    "== XE RA HOP LE ==",
+                    `BS: ${session.licensePlate}`,
+                    `PHI: ${(session.finalFeeVnd ?? 0).toLocaleString("en-US")} VND`,
+                    "CHUC THUONG LO!",
+                ]);
+                await hardwareController.sendBarrierCommand("EXIT", "OPEN", 6000);
+                hardwareController.sendLcdMessage(1, [
+                    "=== CONG VAO AI ===",
+                    `CHO TRONG: ${counts.available}/${counts.total}`,
+                    `OTO: ${counts.availableCar} | XE MAY: ${counts.availableBike}`,
+                    "MOI QUET THE RFID...",
+                ]);
+            }, 10);
             return { ok: true };
         }),
     ),

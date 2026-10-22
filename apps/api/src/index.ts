@@ -4,6 +4,9 @@ import { fetchRequestHandler } from "@trpc/server/adapters/fetch";
 import { appRouter } from "./trpc/router.ts";
 import { createContext } from "./trpc/context.ts";
 import { config } from "./config.ts";
+import { hardwareController } from "./integrations/devices/hardware-controller.ts";
+
+hardwareController.init();
 
 const app = new Hono();
 

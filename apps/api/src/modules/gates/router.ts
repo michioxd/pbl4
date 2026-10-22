@@ -6,6 +6,7 @@ import { gates, cameras, plateDetections } from "../../db/schema/index.ts";
 import { TRPCError } from "@trpc/server";
 import { cameraProvider } from "../../integrations/camera/provider.ts";
 import { detectionProvider, plateDetectionEventSchema } from "../../integrations/ai/provider.ts";
+import { hardwareController } from "../../integrations/devices/hardware-controller.ts";
 import { audit } from "../audit.ts";
 
 export const gatesRouter = router({
@@ -103,7 +104,16 @@ export const gatesRouter = router({
             })
             .onConflictDoNothing({ target: plateDetections.externalEventId })
             .returning({ id: plateDetections.id });
-        if (created) return { id: created.id, duplicate: false };
+        if (created) {
+            const counts = await hardwareController.getParkingCounts();
+            hardwareController.sendLcdMessage(1, [
+                "== AI NHAN DIEN ==",
+                `BS: ${event.plateNumber}`,
+                "MOI QUET THE RFID!",
+                `TRONG: ${counts.available}/${counts.total} CHO`,
+            ]);
+            return { id: created.id, duplicate: false };
+        }
         const [existing] = await ctx.db
             .select({ id: plateDetections.id })
             .from(plateDetections)

@@ -56,8 +56,9 @@ export interface DeviceGateway {
     getDeviceStatus(deviceId: string): Promise<DeviceStatus>;
     requestCommand(command: DeviceCommandRequest): Promise<DeviceCommandResult>;
 }
-export declare class MockDeviceGateway implements DeviceGateway {
+export declare class MqttDeviceGateway implements DeviceGateway {
     getDeviceStatus(deviceId: string): Promise<DeviceStatus>;
     requestCommand(command: DeviceCommandRequest): Promise<DeviceCommandResult>;
 }
+export { MqttDeviceGateway as MockDeviceGateway };
 export declare const deviceGateway: DeviceGateway;

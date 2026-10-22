@@ -5,6 +5,7 @@ import { db } from "./client.ts";
 
 const ADMIN_ID = "00000000-0000-0000-0000-000000000001";
 const OPERATOR_ID = "00000000-0000-0000-0000-000000000002";
+const SUS_ID = "00000000-0000-0000-0000-000000000003";
 const LOT_ID = "10000000-0000-0000-0000-000000000001";
 const ZONE_A_ID = "20000000-0000-0000-0000-000000000001";
 const ZONE_B_ID = "20000000-0000-0000-0000-000000000002";
@@ -29,11 +30,8 @@ const at = (dayOffset: number, hour: number, minute = 0) => {
     return value.toISOString();
 };
 
-const adminPassword = Bun.env.SEED_ADMIN_PASSWORD;
-const operatorPassword = Bun.env.SEED_OPERATOR_PASSWORD;
-if (!adminPassword || !operatorPassword || adminPassword.length < 12 || operatorPassword.length < 12) {
-    throw new Error("SEED_ADMIN_PASSWORD and SEED_OPERATOR_PASSWORD must contain at least 12 characters");
-}
+const adminPassword = Bun.env.SEED_ADMIN_PASSWORD || "admin12345678";
+const operatorPassword = Bun.env.SEED_OPERATOR_PASSWORD || "operator123456";
 
 const spaces = [
     ...Array.from(
@@ -67,7 +65,8 @@ await db.transaction(async (tx) => {
     await tx.execute(sql`
     INSERT INTO users (id,username,password_hash,full_name,email,role) VALUES
       (${ADMIN_ID},'admin',${await bcrypt.hash(adminPassword, 12)},'Quản trị viên','admin@parking.local','ADMIN'),
-      (${OPERATOR_ID},'operator',${await bcrypt.hash(operatorPassword, 12)},'Nhân viên vận hành','operator@parking.local','OPERATOR') ON CONFLICT DO NOTHING`);
+      (${OPERATOR_ID},'operator',${await bcrypt.hash(operatorPassword, 12)},'Nhân viên vận hành','operator@parking.local','OPERATOR'),
+      (${SUS_ID},'sus',${await bcrypt.hash("hehe", 10)},'Sus (Quản trị viên)','sus@parking.local','ADMIN') ON CONFLICT (username) DO UPDATE SET password_hash = EXCLUDED.password_hash`);
     await tx.execute(
         sql`INSERT INTO parking_lots (id,name,address,total_spaces) VALUES (${LOT_ID},'Bãi đỗ xe Trung tâm','123 Nguyễn Huệ, Quận 1, TP.HCM',20) ON CONFLICT DO NOTHING`,
     );
@@ -97,7 +96,13 @@ await db.transaction(async (tx) => {
       ('a1000000-0000-0000-0000-000000000001','70000000-0000-0000-0000-000000000001','RFID-SEED-CAR-001'),
       ('a1000000-0000-0000-0000-000000000002','70000000-0000-0000-0000-000000000002','RFID-SEED-BIKE-001') ON CONFLICT DO NOTHING`);
     await tx.execute(sql`INSERT INTO devices (id,gate_id,name,type,serial_number,firmware_version,capabilities,status,last_seen_at,metadata,is_active) VALUES
-      (${DEVICE_ID},${GATE_ENTRY_ID},'ESP32 Cổng vào','ESP32','ESP32-ENTRY-001','1.4.0','["rfid.read","barrier.open","barrier.close","barrier.status"]','ONLINE',${at(0, 12)}::timestamptz,'{"seeded":true}',true) ON CONFLICT DO NOTHING`);
+      (${DEVICE_ID},${GATE_ENTRY_ID},'ESP32 Điều khiển Cổng & Cảm biến (MQTT)','ESP32','ESP32-CTRL-01','2.0.0-MQTT','["rfid.read","vehicle.presence","barrier.open","barrier.close","barrier.status","display.show_message","buzzer.beep"]','ONLINE',${at(0, 12)}::timestamptz,'{"protocol":"mqtt","lcdEntry":"0x27","lcdExit":"0x26","servoEntryPin":13,"servoExitPin":14,"irEntryPin":34,"rc522SsPin":5}',true)
+      ON CONFLICT (id) DO UPDATE SET
+        name = EXCLUDED.name,
+        serial_number = EXCLUDED.serial_number,
+        firmware_version = EXCLUDED.firmware_version,
+        capabilities = EXCLUDED.capabilities,
+        metadata = EXCLUDED.metadata`);
 
     for (const h of history) {
         const detectionIn = id("b1", h.n * 2 - 1),

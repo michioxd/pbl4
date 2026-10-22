@@ -19,6 +19,8 @@ export const labels: Record<string, string> = {
     SESSION_EXIT_RECORDED: "Xác minh xe ra",
     SESSION_PAID: "Ghi nhận thanh toán",
     SESSION_COMPLETED: "Hoàn tất phiên đỗ",
+    HARDWARE_ENTRY_CHECKIN: "Xe vào tự động (RFID + AI)",
+    HARDWARE_EXIT_CHECKOUT: "Xe ra tự động (RFID + AI)",
     "auth.login": "Đăng nhập",
     "device.command": "Gửi lệnh thiết bị",
     "detection.verify": "Xác minh nhận diện",

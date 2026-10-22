@@ -10,7 +10,10 @@ function requiredInProduction(name: string, fallback?: string): string {
 
 export const config = {
     production,
-    integrationMode: process.env.INTEGRATION_MODE ?? "mock",
+    integrationMode: process.env.INTEGRATION_MODE ?? "mqtt",
+    mqttPort: Number(process.env.MQTT_PORT ?? Bun.env.MQTT_PORT ?? 1883),
+    mqttHost: process.env.MQTT_HOST ?? Bun.env.MQTT_HOST ?? "0.0.0.0",
+    detectorUrl: process.env.DETECTOR_URL ?? Bun.env.DETECTOR_URL ?? "http://localhost:8000",
     port: Number(process.env.PORT ?? Bun.env.PORT ?? 3000),
     frontendOrigin: requiredInProduction("FRONTEND_ORIGIN", "http://localhost:5173"),
 };
@@ -35,7 +38,5 @@ if (
 )
     throw new Error("FRONTEND_ORIGIN must be a valid origin; production requires HTTPS");
 
-if (config.integrationMode !== "mock")
-    throw new Error(
-        "INTEGRATION_MODE currently supports only mock; implement a real adapter before enabling another mode",
-    );
+if (!["mock", "mqtt", "live"].includes(config.integrationMode))
+    throw new Error("INTEGRATION_MODE must be one of: mqtt, live, mock");

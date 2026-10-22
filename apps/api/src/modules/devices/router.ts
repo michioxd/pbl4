@@ -4,6 +4,7 @@ import { TRPCError } from "@trpc/server";
 import { router, protectedProcedure, operatorProcedure } from "../../trpc/trpc.ts";
 import { devices, deviceCommands, deviceEvents } from "../../db/schema/index.ts";
 import { deviceGateway, deviceCapabilitySchema } from "../../integrations/devices/gateway.ts";
+import { hardwareController } from "../../integrations/devices/hardware-controller.ts";
 import { audit } from "../audit.ts";
 
 export const devicesRouter = router({
@@ -30,8 +31,21 @@ export const devicesRouter = router({
                     .offset((input.page - 1) * 20),
                 ctx.db.select({ total: count() }).from(devices).where(where),
             ]);
-            return { items, total: Number(totals[0]?.total ?? 0) };
+            return {
+                items,
+                total: Number(totals[0]?.total ?? 0),
+                live: hardwareController.getLiveState(),
+            };
         }),
+
+    liveState: protectedProcedure.query(async () => {
+        const counts = await hardwareController.getParkingCounts();
+        return {
+            ...hardwareController.getLiveState(),
+            counts,
+        };
+    }),
+
     history: protectedProcedure
         .input(z.object({ deviceId: z.string().uuid(), page: z.number().int().positive().default(1) }))
         .query(async ({ ctx, input }) => {
@@ -50,8 +64,14 @@ export const devicesRouter = router({
                     .orderBy(desc(deviceEvents.recordedAt))
                     .limit(20),
             ]);
-            return { commands, events, mode: "mock" as const };
+            return {
+                commands,
+                events,
+                mode: "mqtt" as const,
+                live: hardwareController.getLiveState(),
+            };
         }),
+
     command: operatorProcedure
         .input(
             z.object({
@@ -95,15 +115,15 @@ export const devicesRouter = router({
             await ctx.db.transaction(async (tx) => {
                 await tx
                     .update(deviceCommands)
-                    .set({ status, sentAt: new Date(), completedAt: new Date(), result: { ...result, mode: "mock" } })
+                    .set({ status, sentAt: new Date(), completedAt: new Date(), result: { ...result, mode: "mqtt" } })
                     .where(eq(deviceCommands.id, id));
                 await tx.insert(deviceEvents).values({
                     deviceId: device.id,
-                    eventType: "SIMULATED_COMMAND",
-                    payload: { command: input.command, status },
+                    eventType: "MQTT_COMMAND",
+                    payload: { command: input.command, payload: input.payload, status, message: result.message },
                 });
             });
-            await audit(ctx, "device.command", "device", device.id, "Điều khiển mô phỏng");
-            return { commandId: row!.id, status, message: result.message, mode: "mock" as const };
+            await audit(ctx, "device.command", "device", device.id, `Điều khiển phần cứng MQTT: ${input.command}`);
+            return { commandId: row!.id, status, message: result.message, mode: "mqtt" as const };
         }),
 });

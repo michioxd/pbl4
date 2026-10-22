@@ -774,6 +774,78 @@ export declare const appRouter: import("@trpc/server").TRPCBuiltRouter<{
                     updatedAt: Date;
                 }[];
                 total: number;
+                live: {
+                    mqtt: {
+                        mode: "embedded-broker" | "external-broker" | "starting";
+                        port: number;
+                        lanIps: string[];
+                        connectedCount: number;
+                        clients: {
+                            clientId: string;
+                            remoteAddress: string;
+                            connectedAt: string;
+                            lastSeenAt: string;
+                            subscriptions: string[];
+                        }[];
+                    };
+                    online: boolean;
+                    lastSeenAt: string | null;
+                    ip: string | null;
+                    rssi: number | null;
+                    firmwareVersion: string;
+                    barrierEntry: "OPEN" | "CLOSED";
+                    barrierExit: "OPEN" | "CLOSED";
+                    irEntryTrigger: boolean;
+                    irEntrySafety: boolean;
+                    irExitTrigger: boolean;
+                    irExitSafety: boolean;
+                    lastRfidUid: string | null;
+                    lastRfidAt: string | null;
+                    lastActionMessage: string | null;
+                    lcd1Lines: [string, string, string, string];
+                    lcd2Lines: [string, string, string, string];
+                };
+            };
+            meta: object;
+        }>;
+        liveState: import("@trpc/server").TRPCQueryProcedure<{
+            input: void;
+            output: {
+                counts: {
+                    total: number;
+                    available: number;
+                    availableCar: number;
+                    availableBike: number;
+                };
+                mqtt: {
+                    mode: "embedded-broker" | "external-broker" | "starting";
+                    port: number;
+                    lanIps: string[];
+                    connectedCount: number;
+                    clients: {
+                        clientId: string;
+                        remoteAddress: string;
+                        connectedAt: string;
+                        lastSeenAt: string;
+                        subscriptions: string[];
+                    }[];
+                };
+                online: boolean;
+                lastSeenAt: string | null;
+                ip: string | null;
+                rssi: number | null;
+                firmwareVersion: string;
+                barrierEntry: "OPEN" | "CLOSED";
+                barrierExit: "OPEN" | "CLOSED";
+                irEntryTrigger: boolean;
+                irEntrySafety: boolean;
+                irExitTrigger: boolean;
+                irExitSafety: boolean;
+                lastRfidUid: string | null;
+                lastRfidAt: string | null;
+                lastActionMessage: string | null;
+                lcd1Lines: [string, string, string, string];
+                lcd2Lines: [string, string, string, string];
             };
             meta: object;
         }>;
@@ -804,7 +876,38 @@ export declare const appRouter: import("@trpc/server").TRPCBuiltRouter<{
                     payload: unknown;
                     recordedAt: Date;
                 }[];
-                mode: "mock";
+                mode: "mqtt";
+                live: {
+                    mqtt: {
+                        mode: "embedded-broker" | "external-broker" | "starting";
+                        port: number;
+                        lanIps: string[];
+                        connectedCount: number;
+                        clients: {
+                            clientId: string;
+                            remoteAddress: string;
+                            connectedAt: string;
+                            lastSeenAt: string;
+                            subscriptions: string[];
+                        }[];
+                    };
+                    online: boolean;
+                    lastSeenAt: string | null;
+                    ip: string | null;
+                    rssi: number | null;
+                    firmwareVersion: string;
+                    barrierEntry: "OPEN" | "CLOSED";
+                    barrierExit: "OPEN" | "CLOSED";
+                    irEntryTrigger: boolean;
+                    irEntrySafety: boolean;
+                    irExitTrigger: boolean;
+                    irExitSafety: boolean;
+                    lastRfidUid: string | null;
+                    lastRfidAt: string | null;
+                    lastActionMessage: string | null;
+                    lcd1Lines: [string, string, string, string];
+                    lcd2Lines: [string, string, string, string];
+                };
             };
             meta: object;
         }>;
@@ -818,7 +921,7 @@ export declare const appRouter: import("@trpc/server").TRPCBuiltRouter<{
                 commandId: string;
                 status: "COMPLETED" | "FAILED" | "TIMEOUT";
                 message: string | undefined;
-                mode: "mock";
+                mode: "mqtt";
             };
             meta: object;
         }>;
