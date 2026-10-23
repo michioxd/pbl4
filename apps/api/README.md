@@ -1,5 +1,9 @@
 # api
 
+## Session cookies
+
+Login sets an HttpOnly session cookie; subsequent requests must send it. The Express tRPC adapter forwards `ctx.resHeaders` through `responseMeta`, including login/logout `Set-Cookie` headers. Keep this forwarding enabled when changing adapters. The web client uses the same-origin `/trpc` endpoint; production cookies require HTTPS.
+
 ## Optional Python detector feed
 
 Set `DETECTOR_WS_URL=ws://127.0.0.1:8765/ws/detections` to connect; omit it to leave ingestion disabled. The consumer reconnects after disconnects and stops when the API server closes. Valid JSON events use `schemaVersion: 1`, `type: "license_plate_detected"`, UUID `eventId`, `camera: "entry" | "exit"`, plate such as `30A-12345`, pixel `bbox: {x1,y1,x2,y2}`, `frame: {width,height}`, optional detector `confidence` (0–1), and UTC ISO `timestamp`. OCR confidence is not inferred.

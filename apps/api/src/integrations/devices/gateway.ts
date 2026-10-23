@@ -60,7 +60,7 @@ const deviceRegistrationSchema = z.object({
     display: z.object({ type: z.literal("LCD1602") }).optional(),
 });
 
-const deviceStateSchema = z.object({
+export const deviceStateSchema = z.object({
     deviceId: z.string().uuid(),
     online: z.boolean().optional(),
     firmwareVersion: z.string().max(64).optional(),
@@ -68,7 +68,7 @@ const deviceStateSchema = z.object({
         .array(z.object({ id: z.string(), occupied: z.boolean(), sensorId: z.string().optional() }))
         .optional(),
     barriers: z
-        .array(z.object({ type: z.enum(["ENTRY", "EXIT"]), status: z.enum(["OPEN", "CLOSED", "MOVING", "FAULT"]) }))
+        .array(z.object({ type: z.enum(["ENTRY", "EXIT"]), status: z.enum(["UNKNOWN", "OPEN", "CLOSED", "MOVING", "FAULT"]) }))
         .optional(),
 });
 

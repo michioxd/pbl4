@@ -231,7 +231,79 @@ the original result without repeating the physical action.
 7. Debounce sensor chỗ đỗ 100–300 ms.
 8. Mỗi barrier chỉ xử lý tối đa một command vật lý tại một thời điểm.
 
-## 8. API implementation status / Trạng thái triển khai API
+## 8. Controller firmware setup / Cấu hình firmware
+
+The PlatformIO project is `embedded/esp32-controller`. Build with
+`pio run --project-dir embedded\esp32-controller`, then upload with the same
+command plus `--target upload`. Serial output is 115200 baud.
+
+Create the git-ignored `embedded/esp32-controller/include/config.local.h`
+using the options in `include/config.h`. For example:
+
+```cpp
+#pragma once
+#define WIFI_SSID "your-2.4GHz-network"
+#define WIFI_PASSWORD "your-password"
+#define MQTT_URL "mqtt://192.168.1.100:1883"
+#define MQTT_USERNAME "device-user"
+#define MQTT_PASSWORD "device-password"
+#define MQTT_TOPIC_PREFIX "pbl4"
+#define MQTT_DEVICE_ID "11111111-1111-4111-8111-111111111111"
+// For mqtts://, also define MQTT_CA_CERT as the broker CA PEM string.
+// Optional real parking sensor (active LOW with external pull-up):
+#define PARKING_SLOTS {"A-01", 34}
+```
+
+Use the broker's LAN address, not `127.0.0.1`. Set the device UUID to the
+backend's provisioned UUID; otherwise the firmware generates a stable UUID
+from its MAC and prints it on Serial. The interactive `test-mqtt.ts` script
+is a simulator, not a controller test runner: stop it when using the same
+UUID on the real device. The controller replaces the legacy `parking/cmd/*`
+and `parking/events/*` topics entirely.
+
+Native ESP-MQTT and cJSON bundled with the ESP32 platform supply QoS 1,
+JSON parsing, reconnect, and verified TLS; PubSubClient is not used. Every
+connect republishes registration, state, online availability, and cached ACKs.
+SNTP must synchronize UTC before commands can execute or events can be emitted;
+`expiresAt` must be UTC ISO-8601 with seconds and optional three-digit milliseconds.
+
+Configure `ENTRY_OPEN_LIMIT_PIN`, `ENTRY_CLOSED_LIMIT_PIN`,
+`EXIT_OPEN_LIMIT_PIN`, `EXIT_CLOSED_LIMIT_PIN`, `ENTRY_OBSTACLE_PIN`,
+`EXIT_OBSTACLE_PIN`, and `EMERGENCY_STOP_PIN` for the actual wiring.
+All default to `-1` (absent). A barrier rejects movement until both limits,
+its obstacle input, and the emergency-stop input are configured. Inputs are
+active LOW and need external pull-ups (especially GPIO34–39). GPIO overlaps,
+flash pins, and invalid pins halt startup. Emergency stop must independently
+cut actuator power: stopping servo PWM in software is not a mechanical stop.
+PWM is off on boot and after completion/fault. Faults latch until reboot and
+must be inspected before restart. Movement times out after 5 seconds by default
+(`MOVEMENT_TIMEOUT_MS`). There is no automatic closing or Serial movement bypass.
+
+Parking inputs are explicitly mapped with `PARKING_SLOTS` and debounced for
+200 ms; none are configured by default. Gate IR inputs are not parking slots.
+The existing two LCD2004 modules retain their I2C addresses (0x27/0x26) but
+expose a compatible 16-character, two-line display on both screens. Other rows
+are unused. Unsupported Unicode characters become one `?` per code point,
+never partial UTF-8 bytes. Display duration defaults to 5000 ms (1–60000).
+`BUZZER_PIN` configures an active buzzer; without it, beep commands are rejected.
+Beep count is 1–10 and pulse duration is 1–2000 ms, defaulting to 1/100 ms.
+RFID direction is omitted because the shared reader cannot determine a gate.
+
+The command journal keeps 32 results in NVS across reconnects/reboots. Duplicate
+IDs replay their latest ACK without repeating an action. Pending commands
+interrupted by reboot become `ERROR`. Results can be reclaimed only after
+expiry, when a replay is no longer executable; a full journal rejects new
+commands. Changing NVS/erasing flash clears this protection. The native QoS 1
+outbox is RAM-only and bounded at approximately 32 KiB: offline events are not
+persisted; the latest retained state is republished on reconnection. Add durable
+event storage if lossless offline history is required. Boot assertions exercise
+UUID, timestamp validation, and character-safe LCD truncation.
+
+Barrier positions may be `UNKNOWN` until a limit is sensed; the API state
+validator accepts this status. Missing hardware is never simulated as a
+successful physical operation.
+
+## 9. API implementation status / Trạng thái triển khai API
 
 `apps/api/src/integrations/devices/gateway.ts` contains `MqttDeviceGateway`.
 Set `INTEGRATION_MODE=mqtt` to enable it; the default remains `mock`.

@@ -72,6 +72,10 @@ export async function createWebSocketContext(req: IncomingMessage): Promise<Cont
     });
 }
 
+export function expressResponseMeta({ ctx }: { ctx?: Context }) {
+    return { headers: ctx?.resHeaders };
+}
+
 export async function createExpressContext({ req }: CreateExpressContextOptions): Promise<Context> {
     const headers = new Headers();
     for (const [key, value] of Object.entries(req.headers)) {

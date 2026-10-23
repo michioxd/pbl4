@@ -4,7 +4,7 @@ import { createExpressMiddleware } from "@trpc/server/adapters/express";
 import { applyWSSHandler } from "@trpc/server/adapters/ws";
 import { WebSocketServer } from "ws";
 import { appRouter } from "./trpc/router.ts";
-import { createExpressContext, createWebSocketContext } from "./trpc/context.ts";
+import { createExpressContext, createWebSocketContext, expressResponseMeta } from "./trpc/context.ts";
 import { config } from "./config.ts";
 import { detectionProvider, DetectorDetectionProvider } from "./integrations/ai/provider.ts";
 import { db } from "./db/client.ts";
@@ -24,6 +24,7 @@ app.use(
     createExpressMiddleware({
         router: appRouter,
         createContext: createExpressContext,
+        responseMeta: expressResponseMeta,
         onError({ error, path }) {
             if (error.code === "INTERNAL_SERVER_ERROR") console.error(`[tRPC] ${path}:`, error);
         },
