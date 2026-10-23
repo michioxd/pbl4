@@ -58,11 +58,11 @@
 #include <ESP32Servo.h>
 
 // ===================== 1. CẤU HÌNH WIFI & MQTT SERVER =====================
-const char* WIFI_SSID     = "ඞ";      // <-- Đổi tên WiFi (2.4GHz)
-const char* WIFI_PASSWORD = "Laminarflow"; // <-- Đổi mật khẩu WiFi
+const char* WIFI_SSID     = "ITF Da Nang";      // <-- Đổi tên WiFi (2.4GHz)
+const char* WIFI_PASSWORD = "itfdanang"; // <-- Đổi mật khẩu WiFi
 
 // Địa chỉ IP LAN của máy tính đang chạy lệnh ./start.sh (xem trên màn hình Terminal hoặc trang Thiết bị)
-const char* MQTT_SERVER   = "10.121.51.183";       // <-- IP LAN hiện tại của máy bạn (đổi nếu đổi mạng WiFi)
+const char* MQTT_SERVER   = "172.31.98.29";       // <-- IP LAN hiện tại của máy bạn (đổi nếu đổi mạng WiFi)
 const uint16_t MQTT_PORT  = 1883;
 const char* DEVICE_ID     = "ESP32-CTRL-01";
 const char* FIRMWARE_VER  = "2.0.0-MQTT";

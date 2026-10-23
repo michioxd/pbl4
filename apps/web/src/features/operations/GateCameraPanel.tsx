@@ -21,6 +21,7 @@ import {
     CenterFocusStrong as ScanIcon,
     LockOpen as LockOpenIcon,
     Lock as LockIcon,
+    Sync as SyncIcon,
 } from "@mui/icons-material";
 import { api, refresh } from "../../services/api";
 import { Panel, Status } from "../../shared/ui";
@@ -28,6 +29,26 @@ import { dateTime } from "../../shared/format";
 import { CameraPreview, type CameraPreviewHandle, type LivePlateDetection } from "./CameraPreview";
 
 type Gate = { id: string; name: string; type: "ENTRY" | "EXIT" | "BOTH"; status: string; isActive: boolean };
+
+function normalizeEsp32InputUrl(raw: string): string {
+    const trimmed = raw.trim();
+    if (!trimmed) return "";
+    let url = trimmed;
+    if (!url.startsWith("http://") && !url.startsWith("https://")) {
+        url = `http://${url}`;
+    }
+    try {
+        const parsed = new URL(url);
+        if (parsed.pathname === "/" || parsed.pathname === "") {
+            if (!parsed.port) parsed.port = "81";
+            parsed.pathname = "/stream";
+            return parsed.toString();
+        }
+    } catch {
+        return url;
+    }
+    return url;
+}
 
 export function GateCameraPanel({
     title,
@@ -46,6 +67,7 @@ export function GateCameraPanel({
     // Chế độ nguồn camera: "webcam" | "esp32" | "off"
     const [cameraSource, setCameraSource] = useState<"webcam" | "esp32" | "off">("webcam");
     const [esp32Url, setEsp32Url] = useState("http://192.168.1.50:81/stream");
+    const [activeEsp32Url, setActiveEsp32Url] = useState("http://192.168.1.50:81/stream");
     const [localStream, setLocalStream] = useState<MediaStream | null>(null);
     const [autoDetect, setAutoDetect] = useState(true);
     const [isDetecting, setIsDetecting] = useState(false);
@@ -53,7 +75,11 @@ export function GateCameraPanel({
 
     // Lưu trữ kết quả AI nhận diện thực tế
     const [liveDetection, setLiveDetection] = useState<LivePlateDetection | null>(null);
-    const [realLatestPlate, setRealLatestPlate] = useState<{ plate: string; confidence: number; time: string } | null>(null);
+    const [realLatestPlate, setRealLatestPlate] = useState<{
+        plate: string;
+        confidence: number;
+        time: string;
+    } | null>(null);
 
     const choices = gates.filter((g) => g.type === direction || g.type === "BOTH");
     const gate = choices.find((g) => g.id === gateChoice) ?? choices[0];
@@ -87,7 +113,7 @@ export function GateCameraPanel({
             }
             return { status: "offline" };
         },
-        refetchInterval: 3000,
+        refetchInterval: 2000,
     });
 
     // Quản lý bật/tắt Webcam của máy tính
@@ -117,22 +143,33 @@ export function GateCameraPanel({
         };
     }, [cameraSource]);
 
-    // Báo cho AI Detector chuyển nguồn stream nếu dùng ESP32-CAM
+    // Cập nhật cấu hình ESP32-CAM URL khi người dùng nhập
+    const applyEsp32Url = (rawUrl: string) => {
+        const normalized = normalizeEsp32InputUrl(rawUrl);
+        setActiveEsp32Url(normalized);
+        const targetCameraId = camera?.id || "40000000-0000-0000-0000-000000000001";
+        // Giải phóng kết nối ngầm nếu có để trình duyệt không bị tranh chấp cổng 81 với ESP32-CAM
+        fetch("/detector/switch", {
+            method: "POST",
+            headers: { "Content-Type": "application/json" },
+            body: JSON.stringify({ stream: "", camera_id: targetCameraId }),
+        }).catch(() => {});
+    };
+
     useEffect(() => {
         if (cameraSource === "esp32") {
-            const targetCameraId = camera?.id || "40000000-0000-0000-0000-000000000001";
-            fetch("/detector/switch", {
-                method: "POST",
-                headers: { "Content-Type": "application/json" },
-                body: JSON.stringify({ stream: esp32Url, camera_id: targetCameraId }),
-            }).catch(() => {});
+            const timer = setTimeout(() => {
+                applyEsp32Url(esp32Url);
+            }, 350);
+            return () => clearTimeout(timer);
         }
     }, [cameraSource, esp32Url, camera?.id]);
 
-    // Hàm gửi snapshot lên AI Detector để nhận diện
+    // Hàm gửi snapshot từ Webcam hoặc ESP32-CAM lên AI Detector để nhận diện biển số
     async function triggerDetection(snapshotBase64?: string | null) {
-        const snap = snapshotBase64 || previewRef.current?.captureSnapshot();
-        if (!snap) return;
+        const snap = snapshotBase64 || previewRef.current?.captureSnapshot() || "";
+        if (cameraSource === "webcam" && !snap) return;
+        if (cameraSource === "off") return;
 
         const targetCameraId = camera?.id || "40000000-0000-0000-0000-000000000001";
         setIsDetecting(true);
@@ -142,6 +179,7 @@ export function GateCameraPanel({
                 headers: { "Content-Type": "application/json" },
                 body: JSON.stringify({
                     image: snap,
+                    stream_url: cameraSource === "esp32" ? activeEsp32Url : "",
                     camera_id: targetCameraId,
                     ingest: true,
                 }),
@@ -156,7 +194,9 @@ export function GateCameraPanel({
                         confidence: top.confidence,
                         time: new Date().toLocaleTimeString("vi-VN"),
                     });
-                    setDetectMessage(`🎯 Nhận diện thành công: ${top.plate} (${Math.round(top.confidence * 100)}%)`);
+                    setDetectMessage(
+                        `🎯 Nhận diện thành công: ${top.plate} (${Math.round(top.confidence * 100)}%)`,
+                    );
                     void detections.refetch();
 
                     // Giữ khung nhận diện 5 giây
@@ -165,7 +205,6 @@ export function GateCameraPanel({
                     }, 5000);
                 } else {
                     setLiveDetection(null);
-                    setDetectMessage("Không tìm thấy biển số trong khung hình");
                 }
             }
         } catch {
@@ -175,14 +214,17 @@ export function GateCameraPanel({
         }
     }
 
-    // Tự động nhận diện mỗi 1.5 giây khi dùng Webcam
+    // Tự động nhận diện mỗi 1.2 giây cho CẢ Camera máy VÀ ESP32-CAM!
     useEffect(() => {
-        if (cameraSource !== "webcam" || !autoDetect || !localStream) return;
+        if (!autoDetect || cameraSource === "off") return;
+        if (cameraSource === "webcam" && !localStream) return;
+        if (cameraSource === "esp32" && !activeEsp32Url) return;
+
         const interval = setInterval(() => {
             void triggerDetection();
-        }, 1500);
+        }, 1200);
         return () => clearInterval(interval);
-    }, [cameraSource, autoDetect, localStream, camera?.id]);
+    }, [cameraSource, autoDetect, localStream, activeEsp32Url, camera?.id]);
 
     return (
         <Panel title={title}>
@@ -276,13 +318,25 @@ export function GateCameraPanel({
 
                         {/* Cấu hình URL khi chọn ESP32-CAM */}
                         {cameraSource === "esp32" && (
-                            <TextField
-                                size="small"
-                                label="Đường dẫn Stream ESP32-CAM (MJPEG)"
-                                value={esp32Url}
-                                onChange={(e) => setEsp32Url(e.target.value)}
-                                helperText="Ví dụ: http://192.168.1.50:81/stream"
-                            />
+                            <Stack direction="row" spacing={1}>
+                                <TextField
+                                    fullWidth
+                                    size="small"
+                                    label="Đường dẫn Stream ESP32-CAM (MJPEG)"
+                                    value={esp32Url}
+                                    onChange={(e) => setEsp32Url(e.target.value)}
+                                    helperText="Ví dụ: http://192.168.1.50:81/stream (hoặc chỉ nhập IP 192.168.1.50)"
+                                />
+                                <Button
+                                    variant="outlined"
+                                    size="small"
+                                    startIcon={<SyncIcon />}
+                                    onClick={() => applyEsp32Url(esp32Url)}
+                                    sx={{ whiteSpace: "nowrap", height: 40 }}
+                                >
+                                    Kết nối
+                                </Button>
+                            </Stack>
                         )}
                     </>
                 )}
@@ -290,10 +344,10 @@ export function GateCameraPanel({
                 {/* Khung hiển thị Video Camera */}
                 <CameraPreview
                     ref={previewRef}
-                    key={camera?.id ?? direction}
+                    key={`${camera?.id ?? direction}-${cameraSource}`}
                     cameraId={camera?.id ?? "40000000-0000-0000-0000-000000000001"}
                     stream={cameraSource === "webcam" ? localStream : null}
-                    mjpegUrl={cameraSource === "esp32" ? esp32Url : null}
+                    mjpegUrl={cameraSource === "esp32" ? activeEsp32Url : null}
                     detections={detections.data?.items ?? []}
                     liveDetection={liveDetection}
                     message={
@@ -307,9 +361,12 @@ export function GateCameraPanel({
                     }
                 />
 
-                {/* Thanh điều khiển Nhận diện Biển số (AI) */}
-                <Stack direction="row" sx={{ alignItems: "center", justifyContent: "space-between", flexWrap: "wrap", gap: 1 }}>
-                    <Stack direction="row" spacing={1} sx={{ alignItems: "center" }}>
+                {/* Thanh điều khiển Nhận diện Biển số (AI) - Hoạt động cho cả Camera máy VÀ ESP32-CAM */}
+                <Stack
+                    direction="row"
+                    sx={{ alignItems: "center", justifyContent: "space-between", flexWrap: "wrap", gap: 1 }}
+                >
+                    <Stack direction="row" spacing={1} sx={{ alignItems: "center", flexWrap: "wrap" }}>
                         <Chip
                             size="small"
                             variant="outlined"
@@ -320,7 +377,7 @@ export function GateCameraPanel({
                                     : "⚪ AI Detector: Chưa bật"
                             }
                         />
-                        {cameraSource === "webcam" && (
+                        {cameraSource !== "off" && (
                             <FormControlLabel
                                 control={
                                     <Switch
@@ -334,13 +391,13 @@ export function GateCameraPanel({
                         )}
                     </Stack>
 
-                    {cameraSource === "webcam" && (
+                    {cameraSource !== "off" && (
                         <Button
                             variant="contained"
                             size="small"
                             color="primary"
                             startIcon={<ScanIcon />}
-                            disabled={!localStream || isDetecting}
+                            disabled={(cameraSource === "webcam" && !localStream) || isDetecting}
                             onClick={() => void triggerDetection()}
                         >
                             {isDetecting ? "Đang quét…" : "Quét ngay"}

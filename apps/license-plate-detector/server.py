@@ -3,12 +3,12 @@ import json
 import logging
 import os
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
-from pathlib import Path
 import sys
 import threading
 import time
 from typing import Any
 from urllib.parse import parse_qs, urlparse
+import urllib.request
 
 # Tránh lỗi ghi cache ultralytics và matplotlib
 os.environ["YOLO_CONFIG_DIR"] = "/tmp/Ultralytics"
@@ -17,12 +17,13 @@ os.environ["MPLCONFIGDIR"] = "/tmp/matplotlib"
 try:
     import cv2
     import numpy as np
-    from recognizer import PlateRecognizer
+    from recognizer import PlateRecognizer, normalize_stream_url
     HAS_AI = True
-except Exception as e:
+except Exception:
     cv2 = None
     np = None
     PlateRecognizer = None
+    normalize_stream_url = lambda x: x
     HAS_AI = False
 
 try:
@@ -43,25 +44,55 @@ stream_lock = threading.Lock()
 recent_sent: dict[str, float] = {}
 
 
-def on_stream_plate(plate: str, confidence: float, crop: bytes | None):
-    """Callback khi stream liên tục phát hiện biển số."""
-    global api_client, current_camera_id, recent_sent, recognizer
-    now = time.monotonic()
-    if now - recent_sent.get(plate, 0.0) < 5.0:
-        return
-    recent_sent[plate] = now
-    LOGGER.info("🚗 Stream phát hiện biển số: %s (độ tin cậy: %.2f)", plate, confidence)
-    if api_client:
-        bbox = getattr(recognizer, "latest_bbox", None) if recognizer else None
+def fetch_single_esp32_frame(stream_url: str) -> Any:
+    """
+    Lấy nhanh 1 frame từ ESP32-CAM (ưu tiên cổng 80 /capture để không xung đột với :81/stream,
+    hoặc đọc 1 frame đầu tiên từ luồng MJPEG).
+    """
+    if not cv2 or not np or not stream_url:
+        return None
+    norm_url = normalize_stream_url(stream_url)
+    candidates = []
+    try:
+        parts = norm_url.split("/", 3)
+        scheme = parts[0]
+        host = parts[2].split(":")[0]
+        # Ưu tiên /capture trên cổng 80 vì ESP32-CAM chạy /capture ở httpd riêng, không khóa :81/stream
+        candidates.append(f"{scheme}//{host}/capture")
+        candidates.append(norm_url)
+    except Exception:
+        candidates.append(norm_url)
+
+    for url in candidates:
         try:
-            api_client.ingest_detection(
-                plate_number=plate,
-                confidence=confidence,
-                bounding_box=bbox,
-                camera_id=current_camera_id,
-            )
+            req = urllib.request.Request(url, headers={"User-Agent": "PBL4-AI-Detector/2.0"})
+            with urllib.request.urlopen(req, timeout=2.5) as resp:
+                ctype = resp.headers.get("Content-Type", "").lower()
+                if "image/jpeg" in ctype and "multipart" not in ctype:
+                    jpg = resp.read()
+                    arr = np.frombuffer(jpg, np.uint8)
+                    frame = cv2.imdecode(arr, cv2.IMREAD_COLOR)
+                    if frame is not None:
+                        return frame
+                else:
+                    buf = bytearray()
+                    deadline = time.monotonic() + 2.0
+                    while time.monotonic() < deadline:
+                        chunk = resp.read(4096)
+                        if not chunk:
+                            break
+                        buf.extend(chunk)
+                        s = buf.find(b"\xff\xd8")
+                        e = buf.find(b"\xff\xd9", s + 2) if s != -1 else -1
+                        if s != -1 and e != -1:
+                            jpg = bytes(buf[s : e + 2])
+                            arr = np.frombuffer(jpg, np.uint8)
+                            frame = cv2.imdecode(arr, cv2.IMREAD_COLOR)
+                            if frame is not None:
+                                return frame
         except Exception:
-            pass
+            continue
+    return None
 
 
 class DetectorRequestHandler(BaseHTTPRequestHandler):
@@ -69,6 +100,7 @@ class DetectorRequestHandler(BaseHTTPRequestHandler):
         self.send_header("Access-Control-Allow-Origin", "*")
         self.send_header("Access-Control-Allow-Methods", "GET, POST, OPTIONS")
         self.send_header("Access-Control-Allow-Headers", "Content-Type, x-requested-with")
+        self.send_header("Cache-Control", "no-store, no-cache, must-revalidate, max-age=0")
 
     def do_OPTIONS(self):
         self.send_response(204)
@@ -78,22 +110,107 @@ class DetectorRequestHandler(BaseHTTPRequestHandler):
     def do_GET(self):
         parsed = urlparse(self.path)
         path = parsed.path.rstrip("/")
+        query = parse_qs(parsed.query)
 
         if path in ("", "/health", "/status"):
             self.send_response(200)
             self._send_cors_headers()
             self.send_header("Content-Type", "application/json; charset=utf-8")
             self.end_headers()
+
+            latest_plate = getattr(recognizer, "latest_plate", None) if recognizer else None
+            latest_conf = getattr(recognizer, "latest_confidence", 0.0) if recognizer else 0.0
+            latest_bbox = getattr(recognizer, "latest_bbox", None) if recognizer else None
+            latest_ts = getattr(recognizer, "latest_detection_ts", 0.0) if recognizer else 0.0
+            is_fresh = (time.time() - latest_ts) < 6.0 if latest_ts else False
+
+            last_detections = []
+            if is_fresh and latest_plate and latest_bbox:
+                last_detections.append({
+                    "plate": latest_plate,
+                    "confidence": latest_conf,
+                    "normalized_bbox": latest_bbox,
+                    "timestamp": latest_ts,
+                })
+
             res = {
                 "status": "online",
                 "ai_engine": "yolov5" if (recognizer is not None) else "offline",
                 "stream_url": getattr(recognizer, "_stream_url", "") if recognizer else "",
-                "stream_active": bool(recognizer and getattr(recognizer, "_thread", None) and recognizer._thread.is_alive()),
-                "latest_plate": getattr(recognizer, "latest_plate", None) if recognizer else None,
-                "latest_confidence": getattr(recognizer, "latest_confidence", 0.0) if recognizer else 0.0,
+                "stream_active": bool(
+                    recognizer and getattr(recognizer, "_thread", None) and recognizer._thread.is_alive()
+                ),
+                "stream_connected": bool(getattr(recognizer, "stream_connected", False)) if recognizer else False,
+                "stream_error": getattr(recognizer, "stream_error", None) if recognizer else None,
+                "latest_plate": latest_plate if is_fresh else None,
+                "latest_confidence": latest_conf if is_fresh else 0.0,
+                "latest_bbox": latest_bbox if is_fresh else None,
+                "last_detections": last_detections,
                 "camera_id": current_camera_id,
             }
             self.wfile.write(json.dumps(res, ensure_ascii=False).encode("utf-8"))
+
+        elif path == "/stream_proxy":
+            # Proxy trực tiếp luồng MJPEG của ESP32-CAM kèm CORS header để trình duyệt vẽ canvas + chụp frame 100% không bị chặn CORS
+            raw_url = query.get("url", [""])[0]
+            target_url = normalize_stream_url(raw_url)
+            if not target_url:
+                self.send_error(400, "Missing url parameter")
+                return
+
+            try:
+                req = urllib.request.Request(
+                    target_url,
+                    headers={"User-Agent": "PBL4-MJPEG-Proxy/2.0", "Connection": "keep-alive"},
+                )
+                with urllib.request.urlopen(req, timeout=8.0) as upstream:
+                    self.send_response(200)
+                    self._send_cors_headers()
+                    ctype = upstream.headers.get(
+                        "Content-Type", "multipart/x-mixed-replace;boundary=123456789000000000000987654321"
+                    )
+                    self.send_header("Content-Type", ctype)
+                    self.end_headers()
+
+                    buf = bytearray()
+                    while True:
+                        chunk = upstream.read(4096)
+                        if not chunk:
+                            break
+                        self.wfile.write(chunk)
+                        self.wfile.flush()
+
+                        # Lưu lại frame mới nhất vào bộ nhớ của recognizer để /detect có sẵn ngay lập tức
+                        if recognizer is not None and cv2 is not None and np is not None:
+                            buf.extend(chunk)
+                            if len(buf) > 262144:
+                                last_soi = buf.rfind(b"\xff\xd8")
+                                if last_soi > 0:
+                                    del buf[:last_soi]
+                                else:
+                                    buf.clear()
+                            s = buf.find(b"\xff\xd8")
+                            e = buf.find(b"\xff\xd9", s + 2) if s != -1 else -1
+                            latest_jpg = None
+                            while s != -1 and e != -1:
+                                latest_jpg = bytes(buf[s : e + 2])
+                                del buf[: e + 2]
+                                s = buf.find(b"\xff\xd8")
+                                e = buf.find(b"\xff\xd9", s + 2) if s != -1 else -1
+                            if latest_jpg:
+                                arr = np.frombuffer(latest_jpg, np.uint8)
+                                decoded = cv2.imdecode(arr, cv2.IMREAD_COLOR)
+                                if decoded is not None:
+                                    recognizer._publish_raw_jpeg(latest_jpg, decoded)
+                                    recognizer.stream_connected = True
+            except (ConnectionResetError, BrokenPipeError):
+                pass
+            except Exception as err:
+                LOGGER.warning("Lỗi stream_proxy (%s): %s", target_url, err)
+                try:
+                    self.send_error(502, f"Cannot connect to ESP32-CAM: {err}")
+                except Exception:
+                    pass
 
         elif path == "/mjpeg":
             if not recognizer or not hasattr(recognizer, "mjpeg_frame"):
@@ -105,14 +222,18 @@ class DetectorRequestHandler(BaseHTTPRequestHandler):
             self.end_headers()
 
             try:
+                last_sent_frame: bytes | None = None
                 while True:
                     frame = recognizer.mjpeg_frame()
-                    if frame:
+                    if frame and frame is not last_sent_frame:
+                        last_sent_frame = frame
                         self.wfile.write(b"--frame\r\n")
-                        self.wfile.write(b"Content-Type: image/jpeg\r\n\r\n")
+                        self.wfile.write(b"Content-Type: image/jpeg\r\n")
+                        self.wfile.write(f"Content-Length: {len(frame)}\r\n\r\n".encode("ascii"))
                         self.wfile.write(frame)
                         self.wfile.write(b"\r\n")
-                    time.sleep(0.04)
+                        self.wfile.flush()
+                    time.sleep(0.03)
             except (ConnectionResetError, BrokenPipeError):
                 pass
         else:
@@ -130,14 +251,16 @@ class DetectorRequestHandler(BaseHTTPRequestHandler):
             try:
                 ingest = True
                 camera_id = current_camera_id
+                stream_url = ""
                 frame = None
 
                 content_type = self.headers.get("Content-Type", "")
-                if "application/json" in content_type:
+                if "application/json" in content_type and body:
                     payload = json.loads(body.decode("utf-8"))
                     img_data = payload.get("image", "")
                     ingest = payload.get("ingest", True)
                     camera_id = payload.get("camera_id", current_camera_id)
+                    stream_url = str(payload.get("stream_url", "")).strip()
 
                     if cv2 and np and img_data:
                         if img_data.startswith("data:image"):
@@ -149,9 +272,16 @@ class DetectorRequestHandler(BaseHTTPRequestHandler):
                     nparr = np.frombuffer(body, np.uint8)
                     frame = cv2.imdecode(nparr, cv2.IMREAD_COLOR)
 
+                # Dự phòng 1: Lấy frame mới nhất đã cache từ stream_proxy hoặc background recognizer
+                if frame is None and recognizer is not None:
+                    frame = recognizer.get_latest_raw_frame()
+
+                # Dự phòng 2: Lấy trực tiếp 1 frame từ ESP32-CAM (/capture hoặc stream_url)
+                if frame is None and stream_url:
+                    frame = fetch_single_esp32_frame(stream_url)
+
                 results = []
                 if recognizer and frame is not None:
-                    # Chạy nhận diện YOLOv5 + OCR thực tế trên frame
                     raw_results = recognizer.detect_plates(frame)
                     for item in raw_results:
                         results.append({
@@ -160,6 +290,11 @@ class DetectorRequestHandler(BaseHTTPRequestHandler):
                             "bbox": item["bbox"],
                             "normalized_bbox": item["normalized_bbox"],
                         })
+                        with recognizer._lock:
+                            recognizer.latest_plate = item["plate"]
+                            recognizer.latest_confidence = item["confidence"]
+                            recognizer.latest_bbox = item["normalized_bbox"]
+                            recognizer.latest_detection_ts = time.time()
 
                 if results:
                     for item in results:
@@ -180,7 +315,14 @@ class DetectorRequestHandler(BaseHTTPRequestHandler):
                 self.send_header("Content-Type", "application/json; charset=utf-8")
                 self.end_headers()
                 self.wfile.write(
-                    json.dumps({"success": True, "plates": results}, ensure_ascii=False).encode("utf-8")
+                    json.dumps(
+                        {
+                            "success": True,
+                            "has_frame": frame is not None,
+                            "plates": results,
+                        },
+                        ensure_ascii=False,
+                    ).encode("utf-8")
                 )
 
             except Exception as e:
@@ -193,23 +335,17 @@ class DetectorRequestHandler(BaseHTTPRequestHandler):
         elif path == "/switch":
             try:
                 payload = json.loads(body.decode("utf-8"))
-                new_stream = payload.get("stream", "")
-                fps = float(payload.get("fps", 3.0))
+                raw_stream = str(payload.get("stream", "")).strip()
+                new_stream = normalize_stream_url(raw_stream) if raw_stream else ""
                 camera_id = payload.get("camera_id", current_camera_id)
                 current_camera_id = camera_id
 
+                # Lưu ý: Không mở kết nối background tranh cổng 81 với trình duyệt;
+                # Trình duyệt hoặc /stream_proxy sẽ giữ kết nối duy nhất tới ESP32-CAM!
                 with stream_lock:
                     if recognizer:
                         recognizer.stop()
-                        if new_stream:
-                            LOGGER.info("Chuyển nguồn camera sang: %s (FPS=%.1f)", new_stream, fps)
-                            recognizer.start(
-                                stream_url=new_stream,
-                                fps=fps,
-                                event_callback=on_stream_plate,
-                            )
-                        else:
-                            LOGGER.info("Đã dừng stream camera.")
+                        recognizer._stream_url = new_stream
 
                 self.send_response(200)
                 self._send_cors_headers()
@@ -228,7 +364,7 @@ class DetectorRequestHandler(BaseHTTPRequestHandler):
             self.send_error(404, "Not Found")
 
     def log_message(self, format, *args):
-        if "/mjpeg" in args[0] or "/health" in args[0] or "/status" in args[0]:
+        if any(p in args[0] for p in ("/mjpeg", "/stream_proxy", "/health", "/status")):
             return
         super().log_message(format, *args)
 
@@ -241,8 +377,6 @@ def run_server(port: int = 8000, stream: str = ""):
             LOGGER.info("Đang nạp mô hình YOLOv5 & OCR nhận diện biển số...")
             recognizer = PlateRecognizer()
             LOGGER.info("✔ Mô hình YOLOv5 đã nạp thành công và sẵn sàng nhận diện thực tế!")
-            if stream:
-                recognizer.start(stream_url=stream, fps=3.0, event_callback=on_stream_plate)
         except Exception as e:
             LOGGER.error("Lỗi nạp mô hình PyTorch: %s", e)
             recognizer = None

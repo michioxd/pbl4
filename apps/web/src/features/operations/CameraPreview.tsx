@@ -30,6 +30,8 @@ export const CameraPreview = forwardRef<
     const canvasRef = useRef<HTMLCanvasElement>(null);
     const containerRef = useRef<HTMLDivElement>(null);
     const [playbackError, setPlaybackError] = useState(false);
+    const [useProxyFallback, setUseProxyFallback] = useState(false);
+    const [retryTick, setRetryTick] = useState(0);
     const detectionsRef = useRef(detections);
     const liveDetectionRef = useRef(liveDetection);
 
@@ -41,7 +43,7 @@ export const CameraPreview = forwardRef<
         liveDetectionRef.current = liveDetection;
     }, [liveDetection]);
 
-    // Cho phép chụp frame từ webcam
+    // Cho phép chụp frame từ cả Webcam (<video>) và ESP32-CAM (<img>)
     useImperativeHandle(ref, () => ({
         captureSnapshot: () => {
             const video = videoRef.current;
@@ -55,9 +57,32 @@ export const CameraPreview = forwardRef<
                     return offscreen.toDataURL("image/jpeg", 0.85);
                 }
             }
+
+            const img = imgRef.current;
+            if (img && mjpegUrl && img.naturalWidth > 0 && img.naturalHeight > 0) {
+                try {
+                    const offscreen = document.createElement("canvas");
+                    offscreen.width = img.naturalWidth;
+                    offscreen.height = img.naturalHeight;
+                    const ctx = offscreen.getContext("2d");
+                    if (ctx) {
+                        ctx.drawImage(img, 0, 0, offscreen.width, offscreen.height);
+                        return offscreen.toDataURL("image/jpeg", 0.85);
+                    }
+                } catch {
+                    // Nếu ESP32-CAM trực tiếp thiếu CORS header khiến canvas bị chặn, tự động chuyển qua stream_proxy
+                    setUseProxyFallback(true);
+                    return null;
+                }
+            }
             return null;
         },
     }));
+
+    useEffect(() => {
+        setPlaybackError(false);
+        setUseProxyFallback(false);
+    }, [mjpegUrl, stream]);
 
     useEffect(() => {
         const video = videoRef.current;
@@ -85,12 +110,17 @@ export const CameraPreview = forwardRef<
                 context.clearRect(0, 0, canvas.width, canvas.height);
                 context.setTransform(ratio, 0, 0, ratio, 0, 0);
 
+                const img = imgRef.current;
                 const hasActiveVideo = stream?.active && video && !video.paused && video.readyState >= 2;
                 const hasActiveImage = !!mjpegUrl;
 
                 if (hasActiveVideo || hasActiveImage) {
-                    const contentWidth = hasActiveVideo ? (video?.videoWidth || 640) : 640;
-                    const contentHeight = hasActiveVideo ? (video?.videoHeight || 480) : 480;
+                    const contentWidth = hasActiveVideo
+                        ? video?.videoWidth || 640
+                        : img?.naturalWidth || 640;
+                    const contentHeight = hasActiveVideo
+                        ? video?.videoHeight || 480
+                        : img?.naturalHeight || 480;
 
                     // 1. Ưu tiên khung nhận diện trực tiếp từ AI (liveDetection)
                     const live = liveDetectionRef.current;
@@ -134,14 +164,17 @@ export const CameraPreview = forwardRef<
                         );
 
                         if (rect) {
-                            // Viền hộp màu vàng / xanh neon nổi bật
+                            // Viền hộp màu vàng nổi bật
                             context.strokeStyle = "#ffd600";
                             context.lineWidth = 3;
                             context.strokeRect(rect.x, rect.y, rect.width, rect.height);
 
-                            // Nhãn biển số trên nền đen mờ
+                            // Nhãn biển số phía trên hoặc phía dưới khung
                             context.font = 'bold 15px "Google Sans", sans-serif';
-                            const labelY = Math.max(0, rect.y - 28);
+                            const labelY =
+                                rect.y >= 30
+                                    ? rect.y - 28
+                                    : Math.min(container.clientHeight - 28, rect.y + rect.height + 4);
                             const textWidth = context.measureText(plateText).width;
 
                             context.fillStyle = "rgba(0, 0, 0, 0.85)";
@@ -168,6 +201,16 @@ export const CameraPreview = forwardRef<
         };
     }, [cameraId, stream, mjpegUrl]);
 
+    const baseMjpegSrc =
+        mjpegUrl && useProxyFallback && !mjpegUrl.startsWith("/detector")
+            ? `/detector/stream_proxy?url=${encodeURIComponent(mjpegUrl)}`
+            : mjpegUrl;
+
+    const effectiveMjpegSrc =
+        baseMjpegSrc && retryTick > 0
+            ? `${baseMjpegSrc}${baseMjpegSrc.includes("?") ? "&" : "?"}t=${retryTick}`
+            : baseMjpegSrc;
+
     return (
         <Stack spacing={1}>
             <Box
@@ -181,13 +224,21 @@ export const CameraPreview = forwardRef<
                     boxShadow: 1,
                 }}
             >
-                {mjpegUrl ? (
+                {effectiveMjpegSrc ? (
                     <Box
                         component="img"
                         ref={imgRef}
-                        src={mjpegUrl}
+                        crossOrigin="anonymous"
+                        src={effectiveMjpegSrc}
                         alt="Luồng video ESP32-CAM"
-                        onError={() => setPlaybackError(true)}
+                        onError={() => {
+                            if (!useProxyFallback && mjpegUrl && !mjpegUrl.startsWith("/detector")) {
+                                // Tự động chuyển sang proxy có CORS nếu kết nối trực tiếp thiếu CORS header
+                                setUseProxyFallback(true);
+                            } else {
+                                setPlaybackError(true);
+                            }
+                        }}
                         onLoad={() => setPlaybackError(false)}
                         sx={{ display: "block", width: "100%", height: "100%", objectFit: "contain" }}
                     />
@@ -239,6 +290,8 @@ export const CameraPreview = forwardRef<
                             size="small"
                             onClick={() => {
                                 setPlaybackError(false);
+                                setUseProxyFallback(false);
+                                setRetryTick((t) => t + 1);
                                 if (videoRef.current) void videoRef.current.play();
                             }}
                         >
@@ -246,7 +299,7 @@ export const CameraPreview = forwardRef<
                         </Button>
                     }
                 >
-                    Không thể kết nối luồng video. Vui lòng kiểm tra webcam hoặc stream ESP32-CAM.
+                    Không thể kết nối luồng video. Vui lòng kiểm tra webcam hoặc địa chỉ stream ESP32-CAM.
                 </Alert>
             )}
         </Stack>
