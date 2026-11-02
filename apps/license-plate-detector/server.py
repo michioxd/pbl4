@@ -4,6 +4,7 @@ import logging
 import os
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 import sys
+import tempfile
 import threading
 import time
 from typing import Any
@@ -11,7 +12,6 @@ from urllib.parse import parse_qs, urlparse
 import urllib.request
 
 # Tránh lỗi ghi cache ultralytics và matplotlib
-import tempfile
 _tmp_dir = os.path.join(tempfile.gettempdir(), "pbl4_cache")
 os.makedirs(_tmp_dir, exist_ok=True)
 os.environ["YOLO_CONFIG_DIR"] = _tmp_dir
@@ -20,15 +20,30 @@ os.environ["MPLCONFIGDIR"] = _tmp_dir
 try:
     import cv2
     import numpy as np
-    from recognizer import PlateRecognizer, normalize_stream_url
     HAS_AI = True
 except Exception as e:
     cv2 = None
     np = None
-    PlateRecognizer = None
-    normalize_stream_url = lambda x: x
     HAS_AI = False
-    print(f"[ERROR] Không thể nạp OpenCV/Recognizer: {e}")
+    print(f"[ERROR] Không thể nạp OpenCV/NumPy: {e}")
+
+
+def normalize_stream_url(raw_url: str) -> str:
+    """Chuẩn hóa URL ESP32-CAM."""
+    url = (raw_url or "").strip()
+    if not url:
+        return ""
+    if not url.startswith("http://") and not url.startswith("https://"):
+        url = "http://" + url
+    parts = url.split("/", 3)
+    host_port = parts[2] if len(parts) > 2 else ""
+    path = "/" + parts[3] if len(parts) > 3 else ""
+    if ":" not in host_port and path in ("", "/"):
+        return f"http://{host_port}:81/stream"
+    if host_port.endswith(":81") and path in ("", "/"):
+        return f"http://{host_port}/stream"
+    return url
+
 
 try:
     from api_client import ParkingApiClient
@@ -43,16 +58,19 @@ LOGGER = logging.getLogger("detector-server")
 
 recognizer: Any = None
 _recognizer_init_lock = threading.Lock()
+_recognizer_loading: bool = False
 _recognizer_error: str | None = None
+
 
 def get_recognizer() -> Any:
     """Nạp lazy và an toàn cho PlateRecognizer (YOLOv5 & OCR)."""
-    global recognizer, _recognizer_error
+    global recognizer, _recognizer_loading, _recognizer_error
     if recognizer is not None:
         return recognizer
     with _recognizer_init_lock:
         if recognizer is not None:
             return recognizer
+        _recognizer_loading = True
         try:
             from recognizer import PlateRecognizer as PR
             LOGGER.info("Đang nạp mô hình YOLOv5 & OCR nhận diện biển số...")
@@ -65,6 +83,9 @@ def get_recognizer() -> Any:
             _recognizer_error = str(err)
             LOGGER.error("Lỗi nạp mô hình PyTorch: %s", err)
             return None
+        finally:
+            _recognizer_loading = False
+
 
 api_client: Any = None
 current_camera_id = "40000000-0000-0000-0000-000000000001"
@@ -85,7 +106,6 @@ def fetch_single_esp32_frame(stream_url: str) -> Any:
         parts = norm_url.split("/", 3)
         scheme = parts[0]
         host = parts[2].split(":")[0]
-        # Ưu tiên /capture trên cổng 80 vì ESP32-CAM chạy /capture ở httpd riêng, không khóa :81/stream
         candidates.append(f"{scheme}//{host}/capture")
         candidates.append(norm_url)
     except Exception:
@@ -141,7 +161,10 @@ class DetectorRequestHandler(BaseHTTPRequestHandler):
         query = parse_qs(parsed.query)
 
         if path in ("", "/health", "/status"):
-            rec = get_recognizer()
+            rec = recognizer
+            if rec is None and not _recognizer_loading:
+                threading.Thread(target=get_recognizer, daemon=True).start()
+
             self.send_response(200)
             self._send_cors_headers()
             self.send_header("Content-Type", "application/json; charset=utf-8")
@@ -163,8 +186,8 @@ class DetectorRequestHandler(BaseHTTPRequestHandler):
                 })
 
             res = {
-                "status": "online" if rec is not None else "degraded",
-                "ai_engine": "yolov5" if rec is not None else "offline",
+                "status": "online" if (rec is not None or _recognizer_loading) else "degraded",
+                "ai_engine": "yolov5" if rec is not None else ("loading" if _recognizer_loading else "offline"),
                 "ai_error": _recognizer_error,
                 "stream_url": getattr(rec, "_stream_url", "") if rec else "",
                 "stream_active": bool(
@@ -181,7 +204,6 @@ class DetectorRequestHandler(BaseHTTPRequestHandler):
             self.wfile.write(json.dumps(res, ensure_ascii=False).encode("utf-8"))
 
         elif path == "/stream_proxy":
-            # Proxy trực tiếp luồng MJPEG của ESP32-CAM kèm CORS header để trình duyệt vẽ canvas + chụp frame 100% không bị chặn CORS
             raw_url = query.get("url", [""])[0]
             target_url = normalize_stream_url(raw_url)
             if not target_url:
@@ -210,7 +232,6 @@ class DetectorRequestHandler(BaseHTTPRequestHandler):
                         self.wfile.write(chunk)
                         self.wfile.flush()
 
-                        # Lưu lại frame mới nhất vào bộ nhớ của recognizer để /detect có sẵn ngay lập tức
                         if recognizer is not None and cv2 is not None and np is not None:
                             buf.extend(chunk)
                             if len(buf) > 262144:
@@ -332,15 +353,17 @@ class DetectorRequestHandler(BaseHTTPRequestHandler):
                     for item in results:
                         LOGGER.info("🎯 Nhận diện THẬT: %s (%.2f%%)", item["plate"], item["confidence"] * 100)
                         if ingest and api_client:
-                            try:
-                                api_client.ingest_detection(
-                                    plate_number=item["plate"],
-                                    confidence=item["confidence"],
-                                    bounding_box=item["normalized_bbox"],
-                                    camera_id=camera_id,
-                                )
-                            except Exception as e:
-                                LOGGER.warning("Chưa gửi được API: %s", e)
+                            def _send_ingest(p=item["plate"], c=item["confidence"], b=item["normalized_bbox"], cid=camera_id):
+                                try:
+                                    api_client.ingest_detection(
+                                        plate_number=p,
+                                        confidence=c,
+                                        bounding_box=b,
+                                        camera_id=cid,
+                                    )
+                                except Exception as err:
+                                    LOGGER.warning("Chưa gửi được API: %s", err)
+                            threading.Thread(target=_send_ingest, daemon=True).start()
 
                 self.send_response(200)
                 self._send_cors_headers()
@@ -374,8 +397,6 @@ class DetectorRequestHandler(BaseHTTPRequestHandler):
                 camera_id = payload.get("camera_id", current_camera_id)
                 current_camera_id = camera_id
 
-                # Lưu ý: Không mở kết nối background tranh cổng 81 với trình duyệt;
-                # Trình duyệt hoặc /stream_proxy sẽ giữ kết nối duy nhất tới ESP32-CAM!
                 with stream_lock:
                     if recognizer:
                         recognizer.stop()
@@ -403,23 +424,29 @@ class DetectorRequestHandler(BaseHTTPRequestHandler):
         super().log_message(format, *args)
 
 
-def run_server(port: int = 8000, stream: str = ""):
-    global recognizer, api_client
-
+def _background_startup():
+    """Nạp mô hình YOLOv5 và kết nối Backend trong luồng nền để không chặn cổng HTTP 8000."""
+    global api_client
     rec = get_recognizer()
     if rec is None:
-        LOGGER.warning("Chưa nạp được mô hình AI lúc khởi động: %s (sẽ tự động thử lại khi có yêu cầu quét)", _recognizer_error)
+        LOGGER.warning("Chưa nạp được mô hình AI lúc khởi động: %s", _recognizer_error)
 
     if ParkingApiClient:
-        try:
-            api_client = ParkingApiClient()
-            api_client.login()
-        except Exception as e:
-            LOGGER.warning("Chưa kết nối Backend: %s", e)
+        api_client = ParkingApiClient()
+        for _ in range(5):
+            if api_client.login():
+                break
+            time.sleep(2.0)
 
+
+def run_server(port: int = 8000, stream: str = ""):
     ThreadingHTTPServer.allow_reuse_address = True
     server = ThreadingHTTPServer(("0.0.0.0", port), DetectorRequestHandler)
-    LOGGER.info("🟢 AI Detector Server ĐANG CHẠY tại http://localhost:%d", port)
+    LOGGER.info("🟢 AI Detector Server ĐANG CHẠY tại http://127.0.0.1:%d", port)
+
+    # Khởi chạy nạp mô hình YOLOv5 ngay trong luồng nền để cổng 8000 phản hồi tức thì
+    threading.Thread(target=_background_startup, daemon=True).start()
+
     try:
         server.serve_forever()
     except KeyboardInterrupt:

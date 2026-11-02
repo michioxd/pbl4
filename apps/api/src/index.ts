@@ -34,6 +34,15 @@ app.use(
     }),
 );
 app.get("/health", (_req, res) => res.json({ ok: true, ts: new Date().toISOString() }));
+app.get("/", (_req, res) =>
+    res.json({
+        service: "PBL4 Smart Parking API",
+        status: "running",
+        frontend: config.frontendOrigin,
+        endpoints: { trpc: "/trpc", health: "/health" },
+        ts: new Date().toISOString(),
+    }),
+);
 
 const server = app.listen(config.port, () => {
     console.log(`API listening at http://localhost:${config.port}`);

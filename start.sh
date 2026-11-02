@@ -76,9 +76,6 @@ cleanup() {
     lsof -ti:8000 | xargs kill -9 2>/dev/null || true
     lsof -ti:3000 | xargs kill -9 2>/dev/null || true
     lsof -ti:5173 | xargs kill -9 2>/dev/null || true
-    if command -v docker >/dev/null 2>&1; then
-        docker compose stop postgres >/dev/null 2>&1 || true
-    fi
     echo -e "${GREEN}✔ Đã tắt xong toàn bộ! Tạm biệt!${NC}"
     echo -e "${YELLOW}====================================================${NC}"
     exit 0
@@ -99,7 +96,7 @@ else
     fi
     if command -v docker >/dev/null 2>&1 && docker info >/dev/null 2>&1; then
         docker compose up -d postgres >/dev/null 2>&1 || true
-        for _ in {1..12}; do
+        for _ in {1..15}; do
             if nc -z localhost 5432 >/dev/null 2>&1; then
                 PG_READY=1
                 break
@@ -135,7 +132,6 @@ fi
 
 DETECTOR_RUN_CMD=""
 if [ "$HAS_PYTHON" -eq 1 ]; then
-    # Clone YOLOv5 nếu chưa có
     if [ ! -f "apps/license-plate-detector/yolov5/hubconf.py" ]; then
         if command -v git >/dev/null 2>&1; then
             echo -e "${YELLOW} ➜ Đang tải mã nguồn YOLOv5 cho AI Detector...${NC}"
@@ -145,9 +141,8 @@ if [ "$HAS_PYTHON" -eq 1 ]; then
 
     if $PY_BIN -c "import cv2, torch, ultralytics" >/dev/null 2>&1; then
         echo -e "${GREEN} ✔ Môi trường Python hệ thống đã sẵn sàng [PyTorch, OpenCV, Ultralytics].${NC}"
-        DETECTOR_RUN_CMD="$PY_BIN server.py"
+        DETECTOR_RUN_CMD="$PY_BIN -u server.py"
     else
-        # Tạo venv nếu chưa có
         if [ ! -f "apps/license-plate-detector/.venv/bin/python" ]; then
             echo -e "${YELLOW} ➜ Đang tạo môi trường ảo Python (.venv) cho AI Detector...${NC}"
             $PY_BIN -m venv "apps/license-plate-detector/.venv" || true
@@ -158,9 +153,9 @@ if [ "$HAS_PYTHON" -eq 1 ]; then
                 echo -e "${YELLOW} ➜ Đang cài đặt thư viện AI từ requirements.txt (lần đầu có thể mất 1-2 phút)...${NC}"
                 apps/license-plate-detector/.venv/bin/pip install -r "apps/license-plate-detector/requirements.txt" || true
             fi
-            DETECTOR_RUN_CMD="./.venv/bin/python server.py"
+            DETECTOR_RUN_CMD="./.venv/bin/python -u server.py"
         else
-            DETECTOR_RUN_CMD="$PY_BIN server.py"
+            DETECTOR_RUN_CMD="$PY_BIN -u server.py"
         fi
         echo -e "${GREEN} ✔ AI Detector đã sẵn sàng.${NC}"
     fi

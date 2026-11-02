@@ -10,6 +10,12 @@ echo.
 
 cd /d "%~dp0"
 
+REM Don dep cac tien trinh cu neu con chay chiem cong 3000, 8000, 5173
+taskkill /fi "windowtitle eq PBL4 -*" /t /f >nul 2>nul
+for /f "tokens=5" %%a in ('netstat -aon ^| findstr "LISTENING" ^| findstr /R ":3000 :8000 :5173"') do (
+    if not "%%a"=="0" taskkill /F /T /PID %%a >nul 2>nul
+)
+
 REM 1. Kiem tra moi truong JavaScript Runtime (Bun hoac Node.js)
 echo [1/5] Kiem tra moi truong JavaScript [Bun / Node]...
 where bun >nul 2>nul
@@ -73,30 +79,30 @@ REM 3. Kiem tra va khoi dong PostgreSQL Database
 echo.
 echo [3/5] Kiem tra ket noi PostgreSQL Database [port 5432]...
 set "PG_READY=0"
-netstat -ano | findstr /R ":5432 " >nul 2>nul
+netstat -ano | findstr "LISTENING" | findstr ":5432 " >nul 2>nul
 if %errorlevel% equ 0 (
     set "PG_READY=1"
-    echo  [OK] Cong 5432 da mo, PostgreSQL dang chay san.
+    echo  [OK] Cong 5432 da mo [LISTENING], PostgreSQL dang chay san.
     goto :pg_check_done
 )
 
-echo  [*] Cong 5432 chua mo. Dang kiem tra Docker de khoi dong...
+echo  [*] Cong 5432 chua mo. Dang kiem tra Docker de khoi dong PostgreSQL...
 call :start_docker_postgres
 
 :pg_check_done
 if "%PG_READY%"=="1" goto :pg_sync
 echo  [CANH BAO] Chua ket noi duoc cong 5432. Bo qua buoc dong bo DB.
-echo    Neu can du lieu luu tru, hay mo Docker Desktop hoac chay PostgreSQL cuc bo.
+echo    Hay dam bao Docker Desktop hoac PostgreSQL cuc bo dang chay tren cong 5432.
 goto :detector_check
 
 :pg_sync
-echo  [*] Dang chay Database Migration va nap du lieu mau [Seed]...
+echo  [*] Dang dong bo Database Migration va nap du lieu mau [Seed]...
 cd apps\api
 if "%JS_CMD%"=="bun" (
-    call bun run db:migrate >nul 2>nul
+    call bun run db:migrate
     call bun run db:seed >nul 2>nul
 ) else (
-    call node src/db/migrate.ts >nul 2>nul
+    call node src/db/migrate.ts
     call node src/db/seed.ts >nul 2>nul
 )
 cd /d "%~dp0"
@@ -132,7 +138,7 @@ if %errorlevel% equ 0 (
 %PY_CMD% -c "import cv2, torch, ultralytics" >nul 2>nul
 if %errorlevel% equ 0 (
     echo  [*] Moi truong Python he thong da san sang [PyTorch, OpenCV, Ultralytics].
-    set "DETECTOR_CMD=%PY_CMD% server.py"
+    set "DETECTOR_CMD=%PY_CMD% -u server.py"
     goto :detector_ready
 )
 
@@ -147,7 +153,7 @@ if %errorlevel% neq 0 (
     call "apps\license-plate-detector\.venv\Scripts\pip.exe" install -r "apps\license-plate-detector\requirements.txt"
 )
 
-set "DETECTOR_CMD=.venv\Scripts\python.exe server.py"
+set "DETECTOR_CMD=.venv\Scripts\python.exe -u server.py"
 
 :detector_ready
 echo  [OK] AI Detector da san sang.
@@ -159,22 +165,30 @@ echo [5/5] Dang khoi chay cac dich vu...
 
 REM A. Backend API & MQTT
 echo  [*] Mo Backend API [:3000] va MQTT Broker [:1883]...
-start "PBL4 - Backend API & MQTT" cmd /k "cd /d "%~dp0apps\api" && %API_DEV_CMD%"
+start "PBL4 - Backend API" cmd /k "cd /d "%~dp0apps\api" && %API_DEV_CMD%"
 
 REM B. AI Detector
 if defined DETECTOR_CMD (
-    timeout /t 1 >nul
     echo  [*] Mo AI License Plate Detector [:8000]...
     start "PBL4 - AI Detector" cmd /k "cd /d "%~dp0apps\license-plate-detector" && %DETECTOR_CMD%"
 )
 
 REM C. Web Frontend
-timeout /t 1 >nul
 echo  [*] Mo Web Frontend [:5173]...
 start "PBL4 - Web Frontend" cmd /k "cd /d "%~dp0apps\web" && %JS_CMD% run dev"
 
-REM D. Mo trinh duyet
-timeout /t 2 >nul
+REM D. Doi cac cong 3000 va 5173 san sang truoc khi mo trinh duyet
+echo  [*] Dang doi cac dich vu khoi dong hoan tat...
+for /L %%i in (1,1,10) do (
+    netstat -ano | findstr "LISTENING" | findstr ":3000 " >nul 2>nul
+    if not errorlevel 1 (
+        netstat -ano | findstr "LISTENING" | findstr ":5173 " >nul 2>nul
+        if not errorlevel 1 goto :open_browser
+    )
+    timeout /t 1 >nul
+)
+
+:open_browser
 start http://localhost:5173
 
 echo.
@@ -193,12 +207,9 @@ echo Nhan mot phim bat ky duoi day de TAT TOAN BO he thong...
 pause >nul
 
 echo Dang dung cac tien trinh...
-taskkill /fi "windowtitle eq PBL4 - Backend API*" /f >nul 2>nul
-taskkill /fi "windowtitle eq PBL4 - Web Frontend*" /f >nul 2>nul
-taskkill /fi "windowtitle eq PBL4 - AI Detector*" /f >nul 2>nul
-where docker >nul 2>nul
-if %errorlevel% equ 0 (
-    docker compose stop postgres >nul 2>nul
+taskkill /fi "windowtitle eq PBL4 -*" /t /f >nul 2>nul
+for /f "tokens=5" %%a in ('netstat -aon ^| findstr "LISTENING" ^| findstr /R ":3000 :8000 :5173"') do (
+    if not "%%a"=="0" taskkill /F /T /PID %%a >nul 2>nul
 )
 echo Da tat toan bo dich vu!
 exit /b 0
@@ -214,18 +225,23 @@ if %errorlevel% neq 0 (
         echo  [*] Dang bat Docker Desktop...
         start "" "C:\Program Files\Docker\Docker\Docker Desktop.exe"
         echo  [*] Vui long doi Docker Desktop khoi dong [khoang 10-15s]...
-        timeout /t 10 >nul
+        for /L %%d in (1,1,20) do (
+            docker info >nul 2>nul
+            if not errorlevel 1 goto :docker_ready
+            timeout /t 1 >nul
+        )
     )
 )
 
+:docker_ready
 docker info >nul 2>nul
 if %errorlevel% neq 0 exit /b 0
 
 echo  [*] Khoi chay container PostgreSQL qua Docker Compose...
 docker compose up -d postgres >nul 2>nul
 
-for /L %%i in (1,1,10) do (
-    netstat -ano | findstr /R ":5432 " >nul 2>nul
+for /L %%i in (1,1,15) do (
+    netstat -ano | findstr "LISTENING" | findstr ":5432 " >nul 2>nul
     if not errorlevel 1 (
         set "PG_READY=1"
         exit /b 0
