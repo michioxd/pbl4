@@ -24,6 +24,7 @@ import LockIcon from "@mui/icons-material/Lock";
 import CreditCardIcon from "@mui/icons-material/CreditCard";
 import TvIcon from "@mui/icons-material/Tv";
 import SensorsIcon from "@mui/icons-material/Sensors";
+import DirectionsCarIcon from "@mui/icons-material/DirectionsCar";
 import { api, queryClient, realtimeApi, refresh } from "../../services/api";
 import { DataTable, Page, QueryState, Status } from "../../shared/ui";
 import { dateTime, labels } from "../../shared/format";
@@ -104,12 +105,13 @@ export function DevicesPage({ canWrite }: { canWrite: boolean }) {
     const [deviceId, setDeviceId] = useState<string>();
     const [command, setCommand] = useState<Command>("barrier.open");
     const [targetGate, setTargetGate] = useState<"ENTRY" | "EXIT">("ENTRY");
-    const [rfidUid, setRfidUid] = useState("RFID-SEED-CAR-001");
+    const [rfidUid, setRfidUid] = useState("");
+    const [rfidDirection, setRfidDirection] = useState<"AUTO" | "ENTRY" | "EXIT">("AUTO");
     const [rfidPlate, setRfidPlate] = useState("");
-    const [lcdLine1, setLcdLine1] = useState("=== THONG BAO ===");
-    const [lcdLine2, setLcdLine2] = useState("BAI DO XE THONG MINH");
-    const [lcdLine3, setLcdLine3] = useState("KHU VUC AN NINH CAO");
-    const [lcdLine4, setLcdLine4] = useState("XIN CAM ON QUY KHACH");
+    const [lcdLine1, setLcdLine1] = useState("Loi vao, con trong");
+    const [lcdLine2, setLcdLine2] = useState("4 slot");
+    const [lcdLine3, setLcdLine3] = useState("");
+    const [lcdLine4, setLcdLine4] = useState("");
 
     const devices = useQuery({
         queryKey: ["devices", search, page],
@@ -134,7 +136,6 @@ export function DevicesPage({ canWrite }: { canWrite: boolean }) {
         refetchInterval: 3000,
     });
 
-    // Đồng bộ thời gian thực qua WebSocket tRPC (từ nhánh main)
     useEffect(() => {
         const subscription = realtimeApi.devices.onUpdate.subscribe(undefined, {
             onData: (update) => {
@@ -160,6 +161,18 @@ export function DevicesPage({ canWrite }: { canWrite: boolean }) {
         },
     });
 
+    const updateSensor = useMutation({
+        mutationFn: (input: { slotIndex: number; occupied: boolean; forceConfirm?: boolean }) =>
+            api.devices.updateSlotSensor.mutate({
+                slotIndex: input.slotIndex,
+                occupied: input.occupied,
+                forceConfirm: input.forceConfirm ?? false,
+            }),
+        onSuccess: async () => {
+            await Promise.all([refresh(), liveState.refetch(), history.refetch()]);
+        },
+    });
+
     const live = liveState.data ?? devices.data?.live;
 
     const handleSendCustomCommand = () => {
@@ -173,16 +186,18 @@ export function DevicesPage({ canWrite }: { canWrite: boolean }) {
             payload.line4 = lcdLine4;
         } else if (command === "rfid.read") {
             payload.uid = rfidUid;
-            payload.gate = "AUTO";
+            payload.gate = rfidDirection;
             if (rfidPlate.trim()) payload.plate = rfidPlate.trim();
         }
         sendCommand.mutate({ cmd: command, payload });
     };
 
+    const slotList = live?.slotSensors ?? [];
+
     return (
         <Page
             title="Điều khiển & Giám sát Phần cứng (MQTT)"
-            description="Kết nối trực tiếp bộ điều khiển trung tâm ESP32 qua giao thức MQTT: Servo Barrier, 2 màn hình LCD 2004 I2C, cảm biến hồng ngoại IR và đầu đọc thẻ RFID RC522."
+            description="Kết nối trực tiếp bộ điều khiển trung tâm ESP32 qua giao thức MQTT: Servo Barrier, 2 màn hình LCD 2004 I2C, 4 cảm biến hồng ngoại tại 4 slot đỗ và đầu đọc thẻ RFID RC522."
         >
             {live && (
                 <Grid container spacing={2}>
@@ -333,13 +348,13 @@ export function DevicesPage({ canWrite }: { canWrite: boolean }) {
                                             size="small"
                                             variant={live.irEntryTrigger ? "filled" : "outlined"}
                                             color={live.irEntryTrigger ? "warning" : "default"}
-                                            label={`IR Cổng vào (GPIO34): ${live.irEntryTrigger ? "CÓ XE" : "Trống"}`}
+                                            label={`IR Cổng vào: ${live.irEntryTrigger ? "CÓ XE" : "Trống"}`}
                                         />
                                         <Chip
                                             size="small"
-                                            variant={live.irEntrySafety ? "filled" : "outlined"}
-                                            color={live.irEntrySafety ? "error" : "default"}
-                                            label={`IR An toàn (GPIO35): ${live.irEntrySafety ? "VƯỚNG XE" : "An toàn"}`}
+                                            variant={live.irExitTrigger ? "filled" : "outlined"}
+                                            color={live.irExitTrigger ? "warning" : "default"}
+                                            label={`IR Cổng ra: ${live.irExitTrigger ? "CÓ XE" : "Trống"}`}
                                         />
                                         <Chip
                                             size="small"
@@ -389,15 +404,30 @@ export function DevicesPage({ canWrite }: { canWrite: boolean }) {
                                     {canWrite && activeDeviceId && (
                                         <Box sx={{ pt: 0.5 }}>
                                             <Typography variant="subtitle2" sx={{ mb: 1 }}>
-                                                Kiểm tra nhanh luồng Quẹt thẻ RFID (Tự động Vào/Ra, Cấp chỗ & Tính phí):
+                                                Quẹt thẻ RFID tại Cổng vào / Cổng ra:
                                             </Typography>
                                             <Stack direction={{ xs: "column", sm: "row" }} spacing={1}>
                                                 <TextField
+                                                    select
+                                                    size="small"
+                                                    label="Cổng"
+                                                    value={rfidDirection}
+                                                    onChange={(e) =>
+                                                        setRfidDirection(e.target.value as "AUTO" | "ENTRY" | "EXIT")
+                                                    }
+                                                    sx={{ minWidth: 130 }}
+                                                >
+                                                    <MenuItem value="AUTO">Tự động</MenuItem>
+                                                    <MenuItem value="ENTRY">Cổng vào</MenuItem>
+                                                    <MenuItem value="EXIT">Cổng ra</MenuItem>
+                                                </TextField>
+                                                <TextField
                                                     size="small"
                                                     label="Mã UID Thẻ RFID"
+                                                    placeholder="VD: CARD-001"
                                                     value={rfidUid}
                                                     onChange={(e) => setRfidUid(e.target.value)}
-                                                    sx={{ minWidth: 180 }}
+                                                    sx={{ minWidth: 160 }}
                                                 />
                                                 <TextField
                                                     size="small"
@@ -416,7 +446,8 @@ export function DevicesPage({ canWrite }: { canWrite: boolean }) {
                                                             cmd: "rfid.read",
                                                             payload: {
                                                                 uid: rfidUid.trim(),
-                                                                gate: "AUTO",
+                                                                direction: rfidDirection,
+                                                                gate: rfidDirection,
                                                                 plate: rfidPlate.trim() || undefined,
                                                             },
                                                         })
@@ -426,6 +457,100 @@ export function DevicesPage({ canWrite }: { canWrite: boolean }) {
                                                 </Button>
                                             </Stack>
                                         </Box>
+                                    )}
+                                </Stack>
+                            </CardContent>
+                        </Card>
+                    </Grid>
+
+                    {/* Cảm biến tại 4 slot bên trong (Lấy trung bình sao cho thực tế) */}
+                    <Grid size={{ xs: 12 }}>
+                        <Card variant="outlined">
+                            <CardContent>
+                                <Stack spacing={1.5}>
+                                    <Stack direction="row" spacing={1} sx={{ alignItems: "center" }}>
+                                        <DirectionsCarIcon color="primary" />
+                                        <Typography variant="subtitle1" sx={{ fontWeight: 700 }}>
+                                            Cảm biến tại 4 Slot bên trong (Lọc trung bình trượt 5 mẫu thực tế)
+                                        </Typography>
+                                    </Stack>
+                                    <Typography variant="body2" color="text.secondary">
+                                        Khi cảm biến ở 4 slot bên trong nhận tín hiệu, hệ thống lấy trung bình trượt 5 mẫu liên tiếp (ngưỡng xác nhận ≥ 0.60 là CÓ XE, ≤ 0.40 là TRỐNG) để chống nhiễu phần cứng và tự động ghi log khi đổi trạng thái.
+                                    </Typography>
+                                    <Grid container spacing={2}>
+                                        {slotList.map((slot) => (
+                                            <Grid key={slot.slotIndex} size={{ xs: 12, sm: 6, md: 3 }}>
+                                                <Box
+                                                    sx={{
+                                                        p: 1.5,
+                                                        border: 1,
+                                                        borderColor: slot.occupied ? "warning.main" : "divider",
+                                                        borderRadius: 1.5,
+                                                        bgcolor: slot.occupied ? "action.selected" : "background.paper",
+                                                    }}
+                                                >
+                                                    <Stack
+                                                        direction="row"
+                                                        sx={{ justifyContent: "space-between", alignItems: "center", mb: 1 }}
+                                                    >
+                                                        <Typography variant="subtitle1" sx={{ fontWeight: 700 }}>
+                                                            Slot {slot.code}
+                                                        </Typography>
+                                                        <Chip
+                                                            size="small"
+                                                            color={slot.occupied ? "warning" : "success"}
+                                                            label={slot.occupied ? "ĐÃ CÓ XE" : "TRỐNG"}
+                                                        />
+                                                    </Stack>
+                                                    <Typography variant="caption" color="text.secondary" sx={{ display: "block" }}>
+                                                        Trung bình mẫu: <strong>{(slot.average * 100).toFixed(0)}%</strong> (
+                                                        [{slot.samples.join(", ")}])
+                                                    </Typography>
+                                                    {canWrite && (
+                                                        <Stack direction="row" spacing={1} sx={{ mt: 1.25 }}>
+                                                            <Button
+                                                                size="small"
+                                                                variant="contained"
+                                                                color="warning"
+                                                                disabled={updateSensor.isPending}
+                                                                onClick={() =>
+                                                                    updateSensor.mutate({
+                                                                        slotIndex: slot.slotIndex,
+                                                                        occupied: true,
+                                                                    })
+                                                                }
+                                                            >
+                                                                Mẫu: Có xe (1)
+                                                            </Button>
+                                                            <Button
+                                                                size="small"
+                                                                variant="outlined"
+                                                                color="success"
+                                                                disabled={updateSensor.isPending}
+                                                                onClick={() =>
+                                                                    updateSensor.mutate({
+                                                                        slotIndex: slot.slotIndex,
+                                                                        occupied: false,
+                                                                    })
+                                                                }
+                                                            >
+                                                                Mẫu: Trống (0)
+                                                            </Button>
+                                                        </Stack>
+                                                    )}
+                                                </Box>
+                                            </Grid>
+                                        ))}
+                                    </Grid>
+                                    {updateSensor.data && (
+                                        <Alert
+                                            severity={updateSensor.data.occupied ? "warning" : "success"}
+                                            onClose={() => updateSensor.reset()}
+                                        >
+                                            Đã gửi mẫu cảm biến cho Slot {updateSensor.data.code} — Trung bình hiện tại:{" "}
+                                            {Math.round(updateSensor.data.average * 100)}% (
+                                            {updateSensor.data.occupied ? "ĐÃ CÓ XE" : "TRỐNG"})
+                                        </Alert>
                                     )}
                                 </Stack>
                             </CardContent>
@@ -454,7 +579,7 @@ export function DevicesPage({ canWrite }: { canWrite: boolean }) {
                 />
                 {canWrite && activeDeviceId && (
                     <Button variant="outlined" onClick={() => setDeviceId(activeDeviceId)}>
-                        Bảng điều khiển nâng cao & Lịch sử MQTT
+                        Bảng điều khiển nâng cao & Nhật ký Log
                     </Button>
                 )}
             </Stack>
@@ -503,39 +628,6 @@ export function DevicesPage({ canWrite }: { canWrite: boolean }) {
                                 .map((c) => commands[c as Command] ?? c)
                                 .join(" • ")}
                         </Typography>
-                        {device?.reportedSlots && device.reportedSlots.length > 0 && (
-                            <>
-                                <Typography variant="subtitle2">Ô đỗ do thiết bị báo cáo</Typography>
-                                <DataTable
-                                    rows={device.reportedSlots}
-                                    columns={[
-                                        { label: "Ô đỗ", render: (slot) => slot.id },
-                                        { label: "Cảm biến", render: (slot) => slot.sensorId ?? "—" },
-                                        {
-                                            label: "Trạng thái",
-                                            render: (slot) => (
-                                                <Chip
-                                                    size="small"
-                                                    color={slot.occupied ? "warning" : "success"}
-                                                    label={
-                                                        slot.occupied === undefined
-                                                            ? "Chưa rõ"
-                                                            : slot.occupied
-                                                              ? "Đang đỗ"
-                                                              : "Trống"
-                                                    }
-                                                />
-                                            ),
-                                        },
-                                    ]}
-                                />
-                            </>
-                        )}
-                        {device?.metadata !== undefined && device?.metadata !== null && (
-                            <Typography variant="caption" component="pre" sx={{ m: 0, whiteSpace: "pre-wrap" }}>
-                                {JSON.stringify(device.metadata, null, 2)}
-                            </Typography>
-                        )}
                         {canWrite && (
                             <Stack spacing={1.5}>
                                 <Stack direction={{ xs: "column", sm: "row" }} sx={{ gap: 1 }}>
@@ -634,22 +726,24 @@ export function DevicesPage({ canWrite }: { canWrite: boolean }) {
                                         { label: "Hoàn tất", render: (h) => dateTime(h.completedAt) },
                                     ]}
                                 />
-                                <Typography variant="subtitle2">Nhật ký sự kiện phần cứng & Cảm biến (MQTT)</Typography>
+                                <Typography variant="subtitle2">Nhật ký sự kiện phần cứng & Cảm biến (Log)</Typography>
                                 <DataTable
                                     rows={history.data.events}
                                     columns={[
                                         {
                                             label: "Loại sự kiện",
                                             render: (e) =>
-                                                e.eventType === "TELEMETRY"
-                                                    ? "Đồng bộ cảm biến (Telemetry)"
+                                                e.eventType === "SLOT_SENSOR"
+                                                    ? "Cảm biến Slot đỗ xe"
                                                     : e.eventType === "RFID_READ" || e.eventType === "rfid.read"
-                                                      ? "Quẹt thẻ RFID RC522"
-                                                      : `Sự kiện (${e.eventType})`,
+                                                      ? "Quẹt thẻ RFID"
+                                                      : e.eventType === "TELEMETRY"
+                                                        ? "Cảm biến cổng"
+                                                        : `Sự kiện (${e.eventType})`,
                                         },
                                         { label: "Thời gian", render: (e) => dateTime(e.recordedAt) },
                                         {
-                                            label: "Dữ liệu gói tin (Payload)",
+                                            label: "Nội dung Log",
                                             render: (e) => (
                                                 <Typography variant="caption" component="code">
                                                     {JSON.stringify(e.payload)}

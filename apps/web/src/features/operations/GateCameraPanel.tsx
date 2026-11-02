@@ -1,5 +1,5 @@
 import { useEffect, useRef, useState } from "react";
-import { useQuery, useQueryClient } from "@tanstack/react-query";
+import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
 import {
     Alert,
     Box,
@@ -23,6 +23,8 @@ import {
     Lock as LockIcon,
     Sync as SyncIcon,
     Dns as RelayIcon,
+    CreditCard as CreditCardIcon,
+    Tv as TvIcon,
 } from "@mui/icons-material";
 import { api, realtimeApi, refresh } from "../../services/api";
 import { Panel, Status } from "../../shared/ui";
@@ -86,8 +88,8 @@ export function GateCameraPanel({
 
     const [gateChoice, setGateChoice] = useState("");
     const [cameraChoice, setCameraChoice] = useState("");
+    const [rfidInput, setRfidInput] = useState("");
 
-    // Chế độ nguồn camera: "relay" (Rust Camera Relay WS) | "webcam" (Camera máy) | "esp32" (ESP32-CAM HTTP) | "off"
     const [cameraSource, setCameraSource] = useState<"relay" | "webcam" | "esp32" | "off">("webcam");
     const [hasAutoSelectedRelay, setHasAutoSelectedRelay] = useState(false);
     const [esp32Url, setEsp32Url] = useState("http://192.168.1.50:81/stream");
@@ -98,7 +100,6 @@ export function GateCameraPanel({
     const isDetectingRef = useRef(false);
     const [detectMessage, setDetectMessage] = useState<string | null>(null);
 
-    // Dữ liệu realtime từ WebSocket tRPC (main) & AI Detector
     const [liveDetections, setLiveDetections] = useState<PreviewDetection[]>([]);
     const [rfidStatus, setRfidStatus] = useState<RfidStatusEvent | null>(null);
     const [liveDetection, setLiveDetection] = useState<LivePlateDetection | null>(null);
@@ -110,6 +111,12 @@ export function GateCameraPanel({
 
     const choices = gates.filter((g) => g.type === direction || g.type === "BOTH");
     const gate = choices.find((g) => g.id === gateChoice) ?? choices[0];
+
+    const liveState = useQuery({
+        queryKey: ["devices-live-state"],
+        queryFn: () => api.devices.liveState.query(),
+        refetchInterval: 1500,
+    });
 
     const cameras = useQuery({
         queryKey: ["gate-cameras", gate?.id],
@@ -133,7 +140,6 @@ export function GateCameraPanel({
         }
     }, [relayStreamUrl, hasAutoSelectedRelay]);
 
-    // Lắng nghe các biển số nhận diện từ server
     const detections = useQuery({
         queryKey: ["gate-preview-detections", gate?.id],
         queryFn: () => api.gates.detections.query({ gateId: gate!.id, page: 1 }),
@@ -141,7 +147,6 @@ export function GateCameraPanel({
         refetchInterval: 2000,
     });
 
-    // Subscribes tới tRPC WebSocket (preview + rfidStatus từ nhánh main)
     useEffect(() => {
         if (!gate) return;
         setLiveDetections([]);
@@ -176,6 +181,7 @@ export function GateCameraPanel({
                 }
                 void queryClient.invalidateQueries({ queryKey: ["gate-preview-detections", gate.id] });
                 void queryClient.invalidateQueries({ queryKey: ["detections"] });
+                void queryClient.invalidateQueries({ queryKey: ["devices-live-state"] });
             },
         });
         const subRfid = realtimeApi.gates.rfidStatus.subscribe(
@@ -187,6 +193,7 @@ export function GateCameraPanel({
                     void queryClient.invalidateQueries({ queryKey: ["dashboard"] });
                     void queryClient.invalidateQueries({ queryKey: ["gate-preview-detections", gate.id] });
                     void queryClient.invalidateQueries({ queryKey: ["detections"] });
+                    void queryClient.invalidateQueries({ queryKey: ["devices-live-state"] });
                 },
             },
         );
@@ -207,7 +214,6 @@ export function GateCameraPanel({
     ];
     const latest = mergedDetections.find((d) => !camera || d.cameraId === camera.id);
 
-    // Kiểm tra trạng thái AI detector service
     const detectorStatus = useQuery({
         queryKey: ["detector-status"],
         queryFn: async () => {
@@ -222,7 +228,6 @@ export function GateCameraPanel({
         refetchInterval: 3000,
     });
 
-    // Quản lý bật/tắt Webcam của máy tính
     useEffect(() => {
         let streamTrack: MediaStream | null = null;
         if (cameraSource === "webcam") {
@@ -249,11 +254,14 @@ export function GateCameraPanel({
         };
     }, [cameraSource]);
 
-    // Cập nhật cấu hình ESP32-CAM URL khi người dùng nhập
     const applyEsp32Url = (rawUrl: string) => {
         const normalized = normalizeEsp32InputUrl(rawUrl);
         setActiveEsp32Url(normalized);
-        const targetCameraId = camera?.id || "40000000-0000-0000-0000-000000000001";
+        const targetCameraId =
+            camera?.id ||
+            (direction === "EXIT"
+                ? "40000000-0000-0000-0000-000000000002"
+                : "40000000-0000-0000-0000-000000000001");
         fetch("/detector/switch", {
             method: "POST",
             headers: { "Content-Type": "application/json" },
@@ -270,7 +278,6 @@ export function GateCameraPanel({
         }
     }, [cameraSource, esp32Url, camera?.id]);
 
-    // Hàm gửi snapshot từ Relay, Webcam hoặc ESP32-CAM lên AI Detector để nhận diện biển số
     async function triggerDetection(snapshotBase64?: string | null) {
         if (isDetectingRef.current) return;
         const snap = snapshotBase64 || previewRef.current?.captureSnapshot() || "";
@@ -314,7 +321,36 @@ export function GateCameraPanel({
                     setDetectMessage(
                         `🎯 Nhận diện thành công: ${top.plate} (${Math.round(top.confidence * 100)}%)`,
                     );
+
+                    // Đồng bộ trực tiếp tới backend API để cập nhật trạng thái hiển thị tại cổng theo đúng nghiệp vụ
+                    try {
+                        const normBbox = top.normalized_bbox ?? {
+                            x: (top.bbox?.[0] ?? 120) / 640,
+                            y: (top.bbox?.[1] ?? 150) / 480,
+                            width: ((top.bbox?.[2] ?? 420) - (top.bbox?.[0] ?? 120)) / 640,
+                            height: ((top.bbox?.[3] ?? 260) - (top.bbox?.[1] ?? 150)) / 480,
+                        };
+                        await api.gates.ingest.mutate({
+                            schemaVersion: 1,
+                            eventId: crypto.randomUUID(),
+                            cameraId: targetCameraId,
+                            capturedAt: new Date().toISOString(),
+                            plateNumber: top.plate,
+                            confidence: top.confidence,
+                            boundingBox: {
+                                x: Math.max(0, Math.min(0.9, Number(normBbox.x ?? 0.2))),
+                                y: Math.max(0, Math.min(0.9, Number(normBbox.y ?? 0.3))),
+                                width: Math.max(0.05, Math.min(0.9, Number(normBbox.width ?? 0.4))),
+                                height: Math.max(0.05, Math.min(0.9, Number(normBbox.height ?? 0.2))),
+                                coordinateSpace: "normalized",
+                            },
+                        });
+                    } catch (err) {
+                        console.warn("[gate] Lỗi đồng bộ nhận diện biển số:", err);
+                    }
+
                     void detections.refetch();
+                    void liveState.refetch();
 
                     setTimeout(() => {
                         setLiveDetection((prev) => (prev?.plate === top.plate ? null : prev));
@@ -366,6 +402,30 @@ export function GateCameraPanel({
         };
     }, [cameraSource, autoDetect, localStream, activeEsp32Url, camera?.id, detectorStatus.data?.status, detectorStatus.data?.ai_engine]);
 
+    const tapRfid = useMutation({
+        mutationFn: async () => {
+            const plateCandidate = realLatestPlate?.plate ?? latest?.plateNumber ?? undefined;
+            return await api.devices.command.mutate({
+                deviceId: "80000000-0000-0000-0000-000000000001",
+                command: "rfid.read",
+                payload: {
+                    uid: rfidInput.trim().toUpperCase(),
+                    direction,
+                    gate: direction,
+                    plate: plateCandidate,
+                },
+            });
+        },
+        onSuccess: async () => {
+            await Promise.all([refresh(), liveState.refetch(), detections.refetch()]);
+        },
+    });
+
+    const screenMessage =
+        direction === "ENTRY"
+            ? (liveState.data?.entryScreenMessage ?? "Lối vào, còn trống 4 slot")
+            : (liveState.data?.exitScreenMessage ?? "Lối ra");
+
     return (
         <Panel title={title}>
             <Stack spacing={2}>
@@ -411,6 +471,34 @@ export function GateCameraPanel({
                             </Stack>
                         </Stack>
 
+                        {/* Màn hình thông báo tại cổng theo đúng Logic nghiệp vụ */}
+                        <Box
+                            sx={{
+                                p: 1.5,
+                                bgcolor: "#0b2419",
+                                border: "2px solid #2e5c44",
+                                borderRadius: 1.5,
+                                color: "#69f0ae",
+                            }}
+                        >
+                            <Stack direction="row" spacing={1} sx={{ alignItems: "center", mb: 0.5 }}>
+                                <TvIcon fontSize="small" sx={{ color: "#69f0ae" }} />
+                                <Typography variant="caption" sx={{ color: "#a5d6a7", fontWeight: 700 }}>
+                                    MÀN HÌNH HIỂN THỊ TẠI {direction === "ENTRY" ? "CỔNG VÀO" : "CỔNG RA"}
+                                </Typography>
+                            </Stack>
+                            <Typography
+                                variant="subtitle1"
+                                sx={{
+                                    fontFamily: "'Courier New', Courier, monospace",
+                                    fontWeight: 700,
+                                    color: "#69f0ae",
+                                }}
+                            >
+                                {screenMessage}
+                            </Typography>
+                        </Box>
+
                         {choices.length > 1 && (
                             <TextField
                                 select
@@ -446,7 +534,6 @@ export function GateCameraPanel({
                             </TextField>
                         )}
 
-                        {/* Chọn nguồn Camera: Rust Camera Relay vs Webcam vs ESP32-CAM */}
                         <Box sx={{ display: "flex", flexDirection: "column", gap: 1 }}>
                             <Typography variant="caption" sx={{ fontWeight: 600, color: "text.secondary" }}>
                                 NGUỒN CAMERA
@@ -498,7 +585,6 @@ export function GateCameraPanel({
                     </>
                 )}
 
-                {/* Khung hiển thị Video Camera */}
                 <CameraPreview
                     ref={previewRef}
                     key={`${camera?.id ?? direction}-${cameraSource}`}
@@ -525,7 +611,6 @@ export function GateCameraPanel({
                     }
                 />
 
-                {/* Thanh điều khiển Nhận diện Biển số (AI) */}
                 <Stack
                     direction="row"
                     sx={{ alignItems: "center", justifyContent: "space-between", flexWrap: "wrap", gap: 1 }}
@@ -593,7 +678,6 @@ export function GateCameraPanel({
                     </Alert>
                 )}
 
-                {/* Thông tin biển số nhận diện gần nhất */}
                 <Box sx={{ p: 1.5, bgcolor: "action.hover", borderRadius: 1 }}>
                     <Typography variant="body2" sx={{ fontWeight: 600 }}>
                         Biển số gần nhất:{" "}
@@ -614,43 +698,52 @@ export function GateCameraPanel({
                     )}
                 </Box>
 
-                {/* Thẻ trạng thái quẹt thẻ RFID realtime (từ nhánh main) */}
+                {/* Quẹt thẻ RFID trực tiếp tại cổng */}
+                {gate && (
+                    <Stack direction={{ xs: "column", sm: "row" }} spacing={1}>
+                        <TextField
+                            size="small"
+                            fullWidth
+                            label={`Quẹt thẻ RFID tại ${direction === "ENTRY" ? "cổng vào" : "cổng ra"}`}
+                            placeholder="Nhập mã thẻ RFID (VD: CARD-001)"
+                            value={rfidInput}
+                            onChange={(e) => setRfidInput(e.target.value)}
+                        />
+                        <Button
+                            variant="contained"
+                            startIcon={<CreditCardIcon />}
+                            disabled={!rfidInput.trim() || tapRfid.isPending}
+                            onClick={() => tapRfid.mutate()}
+                            sx={{ whiteSpace: "nowrap" }}
+                        >
+                            Quẹt thẻ
+                        </Button>
+                    </Stack>
+                )}
+
+                {tapRfid.data && (
+                    <Alert
+                        severity={tapRfid.data.status === "COMPLETED" ? "success" : "error"}
+                        onClose={() => tapRfid.reset()}
+                    >
+                        {tapRfid.data.message}
+                    </Alert>
+                )}
+
                 {rfidStatus && (
                     <Alert severity={rfidStatus.accepted ? "success" : "error"} sx={{ mt: 1 }}>
                         <Typography variant="subtitle2" sx={{ fontWeight: 700 }}>
-                            {rfidStatus.member ? "[THÀNH VIÊN]" : "[KHÁCH VÃNG LAI]"}{" "}
-                            {rfidStatus.direction === "ENTRY" ? "VÀO BÃI" : "RA BÃI"} — Thẻ: {rfidStatus.uid}
+                            {rfidStatus.member ? "[ĐÃ ĐĂNG KÝ]" : "[CHƯA ĐĂNG KÝ]"}{" "}
+                            {rfidStatus.direction === "ENTRY" ? "CỔNG VÀO" : "CỔNG RA"} — Thẻ: {rfidStatus.uid}
                         </Typography>
-                        {rfidStatus.direction === "EXIT" ? (
-                            <Stack spacing={0.25} sx={{ mt: 0.5 }}>
-                                <Typography variant="body2">
-                                    Biển số lúc vào: <strong>{rfidStatus.entryPlate ?? "—"}</strong>
-                                </Typography>
-                                <Typography variant="body2">
-                                    Biển số lúc ra: <strong>{rfidStatus.plate ?? "Không nhận diện được"}</strong>
-                                </Typography>
-                                {rfidStatus.feeVnd !== null && (
-                                    <Typography variant="body2" color="primary" sx={{ fontWeight: 700 }}>
-                                        Phí gửi xe: {rfidStatus.feeVnd.toLocaleString("vi-VN")} VND
-                                        {rfidStatus.durationMinutes != null ? ` (${rfidStatus.durationMinutes} phút)` : ""}
-                                    </Typography>
-                                )}
-                            </Stack>
-                        ) : (
-                            <Stack spacing={0.25} sx={{ mt: 0.5 }}>
-                                <Typography variant="body2">
-                                    Biển số nhận diện: <strong>{rfidStatus.plate ?? "Không nhận diện được"}</strong>
-                                </Typography>
-                                {rfidStatus.member && rfidStatus.entryPlate && (
-                                    <Typography variant="body2">
-                                        Biển số đăng ký thẻ: <strong>{rfidStatus.entryPlate}</strong>
-                                    </Typography>
-                                )}
-                            </Stack>
+                        <Typography variant="body2" sx={{ mt: 0.5 }}>
+                            <strong>Thông báo màn hình:</strong> {rfidStatus.message}
+                        </Typography>
+                        {rfidStatus.plate && (
+                            <Typography variant="caption" sx={{ display: "block", mt: 0.25 }}>
+                                Biển số: {rfidStatus.plate} | Thời gian: {dateTime(rfidStatus.occurredAt)}
+                            </Typography>
                         )}
-                        <Typography variant="caption" sx={{ display: "block", mt: 0.5 }}>
-                            {rfidStatus.message} ({dateTime(rfidStatus.occurredAt)})
-                        </Typography>
                     </Alert>
                 )}
             </Stack>

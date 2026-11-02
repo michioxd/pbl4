@@ -1,4 +1,7 @@
-/** Deterministic demo data; inserts only, so reruns never overwrite operational changes. */
+/**
+ * Khởi tạo cấu hình hệ thống thực tế (4 slot đỗ xe, không chứa dữ liệu giả/mock).
+ * Đồng thời tự động dọn dẹp các dữ liệu mẫu (SEED-*, VISITOR-*) nếu còn tồn tại từ phiên bản cũ.
+ */
 import bcrypt from "bcryptjs";
 import { sql } from "drizzle-orm";
 import { db } from "./client.ts";
@@ -19,201 +22,176 @@ const EXIT_CAMERA_ID = "40000000-0000-0000-0000-000000000002";
 const CAR_PRICE_ID = "50000000-0000-0000-0000-000000000001";
 const BIKE_PRICE_ID = "50000000-0000-0000-0000-000000000002";
 const DEVICE_ID = "80000000-0000-0000-0000-000000000001";
-const carSpace = (n: number) => `60000000-0000-0000-${String(n).padStart(4, "0")}-000000000001`;
-const bikeSpace = (n: number) => `60000000-0000-0000-${String(n).padStart(4, "0")}-000000000002`;
-const id = (prefix: string, n: number) => `${prefix}000000-0000-0000-0000-${String(n).padStart(12, "0")}`;
-const at = (dayOffset: number, hour: number, minute = 0) => {
-    const day = new Intl.DateTimeFormat("en-CA", {
-        timeZone: "Asia/Ho_Chi_Minh",
-        year: "numeric",
-        month: "2-digit",
-        day: "2-digit",
-    }).format(new Date());
-    const value = new Date(`${day}T00:00:00+07:00`);
-    value.setTime(value.getTime() + ((dayOffset * 24 + hour) * 60 + minute) * 60_000);
-    return value.toISOString();
-};
+
+const SLOT_A1_ID = "60000000-0000-0000-0001-000000000001";
+const SLOT_A2_ID = "60000000-0000-0000-0002-000000000001";
+const SLOT_B1_ID = "60000000-0000-0000-0001-000000000002";
+const SLOT_B2_ID = "60000000-0000-0000-0002-000000000002";
 
 const adminPassword = env("SEED_ADMIN_PASSWORD") || "admin12345678";
 const operatorPassword = env("SEED_OPERATOR_PASSWORD") || "operator123456";
 
-const spaces = [
-    ...Array.from(
-        { length: 10 },
-        (_, i) => `('${carSpace(i + 1)}','${ZONE_A_ID}','A${String(i + 1).padStart(2, "0")}','CAR','AVAILABLE')`,
-    ),
-    ...Array.from(
-        { length: 10 },
-        (_, i) => `('${bikeSpace(i + 1)}','${ZONE_B_ID}','B${String(i + 1).padStart(2, "0")}','MOTORBIKE','AVAILABLE')`,
-    ),
-];
-const history = Array.from({ length: 21 }, (_, i) => {
-    const day = -7 + Math.floor(i / 3);
-    const slot = i % 3;
-    const bike = slot === 1;
-    const plate = `SEED-${String(i + 1).padStart(3, "0")}`;
-    const fee = bike ? 4000 + (i % 3) * 1000 : 11000 + (i % 4) * 3000;
-    return {
-        n: i + 1,
-        plate,
-        bike,
-        fee,
-        entry: at(day, 7 + slot * 4, 10),
-        exit: at(day, 9 + slot * 4, 25),
-        space: bike ? bikeSpace(4 + slot) : carSpace(4 + slot),
-    };
-});
+console.log("Synchronizing real system configuration (4 slots, no mock data)...");
 
-console.log("Seeding demo data...");
 await db.transaction(async (tx) => {
+    // 1. Xóa toàn bộ dữ liệu mock/seed cũ nếu còn trong DB
     await tx.execute(sql`
-    INSERT INTO users (id,username,password_hash,full_name,email,role) VALUES
-      (${ADMIN_ID},'admin',${await bcrypt.hash(adminPassword, 12)},'Quản trị viên','admin@parking.local','ADMIN'),
-      (${OPERATOR_ID},'operator',${await bcrypt.hash(operatorPassword, 12)},'Nhân viên vận hành','operator@parking.local','OPERATOR'),
-      (${SUS_ID},'sus',${await bcrypt.hash("hehe", 10)},'Sus (Quản trị viên)','sus@parking.local','ADMIN') ON CONFLICT (username) DO UPDATE SET password_hash = EXCLUDED.password_hash`);
-    await tx.execute(
-        sql`INSERT INTO parking_lots (id,name,address,total_spaces) VALUES (${LOT_ID},'Bãi đỗ xe Trung tâm','123 Nguyễn Huệ, Quận 1, TP.HCM',20) ON CONFLICT DO NOTHING`,
-    );
-    await tx.execute(
-        sql`INSERT INTO parking_zones (id,lot_id,name,floor,total_spaces) VALUES (${ZONE_A_ID},${LOT_ID},'Tầng 1 - Khu A',1,10),(${ZONE_B_ID},${LOT_ID},'Tầng 1 - Khu B',1,10) ON CONFLICT DO NOTHING`,
-    );
-    await tx.execute(
-        sql.raw(
-            `INSERT INTO parking_spaces (id,zone_id,code,vehicle_type,status) VALUES ${spaces.join(",")} ON CONFLICT DO NOTHING`,
-        ),
-    );
+        DELETE FROM payments
+        WHERE idempotency_key LIKE 'seed-payment-%'
+           OR provider_ref LIKE 'SEED-%'
+           OR session_id::text LIKE 'c1000000-%'
+           OR session_id::text LIKE 'e1000000-%'
+    `);
     await tx.execute(sql`
-    INSERT INTO pricing_rules (id,lot_id,vehicle_type,name,base_fee_vnd,base_minutes,additional_fee_vnd,additional_minutes,max_daily_fee_vnd) VALUES
-      (${CAR_PRICE_ID},${LOT_ID},'CAR','Xe ô tô - Tiêu chuẩn',5000,60,3000,60,100000),
-      (${BIKE_PRICE_ID},${LOT_ID},'MOTORBIKE','Xe máy - Tiêu chuẩn',2000,60,1000,60,30000) ON CONFLICT DO NOTHING`);
-    await tx.execute(
-        sql`INSERT INTO gates (id,lot_id,name,type,status,is_active) VALUES (${GATE_ENTRY_ID},${LOT_ID},'Cổng vào chính','ENTRY','OPEN',true),(${GATE_EXIT_ID},${LOT_ID},'Cổng ra chính','EXIT','OPEN',true) ON CONFLICT DO NOTHING`,
-    );
+        DELETE FROM parking_sessions
+        WHERE id::text LIKE 'c1000000-%'
+           OR id::text LIKE 'e1000000-%'
+           OR license_plate LIKE 'SEED-%'
+           OR license_plate LIKE 'VISITOR-%'
+           OR notes IN ('Phiên lịch sử mẫu', 'Phiên đang đỗ mẫu')
+    `);
     await tx.execute(sql`
-      UPDATE cameras
-      SET provider_camera_id = CASE provider_camera_id
-        WHEN 'seed-camera-entry' THEN 'camera-entry'
-        WHEN 'seed-camera-exit' THEN 'camera-exit'
-        ELSE provider_camera_id
-      END
-      WHERE provider_camera_id IN ('seed-camera-entry', 'seed-camera-exit')`);
-    await tx.execute(
-        sql`INSERT INTO cameras (id,gate_id,name,provider_camera_id,is_active) VALUES
-      (${CAMERA_ID},${GATE_ENTRY_ID},'Camera cổng vào','camera-entry',true),
-      (${EXIT_CAMERA_ID},${GATE_EXIT_ID},'Camera cổng ra','camera-exit',true)
-      ON CONFLICT (id) DO UPDATE SET
-        gate_id = EXCLUDED.gate_id,
-        name = EXCLUDED.name,
-        provider_camera_id = EXCLUDED.provider_camera_id,
-        is_active = EXCLUDED.is_active`,
-    );
-    await tx.execute(sql`INSERT INTO vehicles (id,license_plate,normalized_plate,vehicle_type,owner_name,owner_phone,status) VALUES
-      ('70000000-0000-0000-0000-000000000001','51G-12345','51G12345','CAR','Nguyễn Văn An','0901234567','ACTIVE'),
-      ('70000000-0000-0000-0000-000000000002','59P-67890','59P67890','MOTORBIKE','Trần Thị Bình','0912345678','ACTIVE'),
-      ('70000000-0000-0000-0000-000000000003','30E-11111','30E11111','CAR','Lê Hoàng Cường','0923456789','ACTIVE') ON CONFLICT DO NOTHING`);
-    await tx.execute(sql`INSERT INTO rfid_tags (id,vehicle_id,tag_code) VALUES
-      ('a1000000-0000-0000-0000-000000000001','70000000-0000-0000-0000-000000000001','RFID-SEED-CAR-001'),
-      ('a1000000-0000-0000-0000-000000000002','70000000-0000-0000-0000-000000000002','RFID-SEED-BIKE-001') ON CONFLICT DO NOTHING`);
-    await tx.execute(sql`INSERT INTO devices (id,gate_id,name,type,serial_number,firmware_version,capabilities,status,last_seen_at,metadata,is_active) VALUES
-      (${DEVICE_ID},${GATE_ENTRY_ID},'ESP32 Điều khiển Cổng & Cảm biến (MQTT)','ESP32','ESP32-CTRL-01','2.0.0-MQTT','["rfid.read","vehicle.presence","barrier.open","barrier.close","barrier.status","display.show_message","buzzer.beep"]','ONLINE',${at(0, 12)}::timestamptz,'{"protocol":"mqtt","lcdEntry":"0x27","lcdExit":"0x26","servoEntryPin":13,"servoExitPin":14,"irEntryPin":34,"rc522SsPin":5}',true)
-      ON CONFLICT (id) DO UPDATE SET
-        name = EXCLUDED.name,
-        serial_number = EXCLUDED.serial_number,
-        firmware_version = EXCLUDED.firmware_version,
-        capabilities = EXCLUDED.capabilities,
-        metadata = EXCLUDED.metadata`);
+        DELETE FROM plate_detections
+        WHERE id::text LIKE 'b1000000-%'
+           OR id::text LIKE 'b2000000-%'
+           OR external_event_id LIKE 'seed-%'
+           OR plate_number LIKE 'SEED-%'
+           OR plate_number LIKE 'VISITOR-%'
+           OR verification_reason = 'Dữ liệu mẫu'
+    `);
+    await tx.execute(sql`
+        DELETE FROM rfid_tags
+        WHERE id::text LIKE 'a1000000-%'
+           OR tag_code LIKE 'RFID-SEED-%'
+    `);
+    await tx.execute(sql`
+        DELETE FROM vehicles
+        WHERE id::text LIKE '70000000-0000-0000-0000-00000000000%'
+    `);
+    await tx.execute(sql`
+        DELETE FROM device_events
+        WHERE id::text LIKE 'f1000000-%'
+    `);
 
-    for (const h of history) {
-        const detectionIn = id("b1", h.n * 2 - 1),
-            detectionOut = id("b1", h.n * 2);
-        const session = id("c1", h.n),
-            payment = id("d1", h.n);
-        const price = h.bike ? BIKE_PRICE_ID : CAR_PRICE_ID;
-        const snapshot = h.bike
-            ? {
-                  name: "Xe máy - Tiêu chuẩn",
-                  baseFeeVnd: 2000,
-                  baseMinutes: 60,
-                  additionalFeeVnd: 1000,
-                  additionalMinutes: 60,
-                  maxDailyFeeVnd: 30000,
-              }
-            : {
-                  name: "Xe ô tô - Tiêu chuẩn",
-                  baseFeeVnd: 5000,
-                  baseMinutes: 60,
-                  additionalFeeVnd: 3000,
-                  additionalMinutes: 60,
-                  maxDailyFeeVnd: 100000,
-              };
+    // Xóa các chỗ đỗ dư thừa từ bản seed 20 chỗ cũ (chỉ giữ lại 4 slot thực tế nếu là ID seed)
+    await tx.execute(sql`
+        DELETE FROM parking_spaces
+        WHERE (id::text LIKE '60000000-0000-0000-%-000000000001' OR id::text LIKE '60000000-0000-0000-%-000000000002')
+          AND id NOT IN (${SLOT_A1_ID}, ${SLOT_A2_ID}, ${SLOT_B1_ID}, ${SLOT_B2_ID})
+          AND id NOT IN (SELECT space_id FROM parking_sessions WHERE space_id IS NOT NULL AND status NOT IN ('COMPLETED', 'CANCELLED'))
+    `);
+
+    // 2. Tài khoản vận hành hệ thống
+    await tx.execute(sql`
+        INSERT INTO users (id, username, password_hash, full_name, email, role) VALUES
+          (${ADMIN_ID}, 'admin', ${await bcrypt.hash(adminPassword, 12)}, 'Quản trị viên', null, 'ADMIN'),
+          (${OPERATOR_ID}, 'operator', ${await bcrypt.hash(operatorPassword, 12)}, 'Nhân viên vận hành', null, 'OPERATOR'),
+          (${SUS_ID}, 'sus', ${await bcrypt.hash("hehe", 10)}, 'Sus (Quản trị viên)', null, 'ADMIN')
+        ON CONFLICT (username) DO UPDATE SET password_hash = EXCLUDED.password_hash
+    `);
+
+    // 3. Bãi đỗ xe thực tế (4 slot)
+    await tx.execute(sql`
+        INSERT INTO parking_lots (id, name, address, total_spaces)
+        VALUES (${LOT_ID}, 'Bãi đỗ xe Thông minh', 'Khu vực thực nghiệm IoT & AI', 4)
+        ON CONFLICT (id) DO NOTHING
+    `);
+
+    // Chỉ tạo Khu A và Khu B mặc định nếu bãi xe chưa có khu vực nào
+    const existingZones = await tx.execute(sql`SELECT count(*)::int AS cnt FROM parking_zones WHERE lot_id = ${LOT_ID}`);
+    const zoneCount = Number((existingZones as unknown as Array<{ cnt: number }>)[0]?.cnt ?? 0);
+
+    if (zoneCount === 0) {
         await tx.execute(sql`
-      INSERT INTO plate_detections (id,external_event_id,camera_id,gate_id,plate_number,confidence,bounding_box,snapshot_url,captured_at,verified,verified_by,verified_at,verification_reason) VALUES
-        (${detectionIn},${`seed-entry-${h.n}`},${CAMERA_ID},${GATE_ENTRY_ID},${h.plate},'0.97','{"x":0.18,"y":0.42,"width":0.31,"height":0.14}',${`/seed/plates/${h.plate}-entry.jpg`},${h.entry}::timestamptz,true,${OPERATOR_ID},${h.entry}::timestamptz,'Dữ liệu mẫu'),
-        (${detectionOut},${`seed-exit-${h.n}`},${EXIT_CAMERA_ID},${GATE_EXIT_ID},${h.plate},'0.96','{"x":0.2,"y":0.41,"width":0.3,"height":0.15}',${`/seed/plates/${h.plate}-exit.jpg`},${h.exit}::timestamptz,true,${OPERATOR_ID},${h.exit}::timestamptz,'Dữ liệu mẫu') ON CONFLICT DO NOTHING`);
-        await tx.execute(sql`INSERT INTO parking_sessions (id,lot_id,license_plate,vehicle_type,entry_gate_id,exit_gate_id,space_id,entry_detection_id,exit_detection_id,entry_time,exit_time,status,pricing_rule_id,pricing_snapshot,calculated_fee_vnd,final_fee_vnd,notes,created_by,created_at,updated_at) VALUES
-        (${session},${LOT_ID},${h.plate},${h.bike ? "MOTORBIKE" : "CAR"},${GATE_ENTRY_ID},${GATE_EXIT_ID},${h.space},${detectionIn},${detectionOut},${h.entry}::timestamptz,${h.exit}::timestamptz,'COMPLETED',${price},${JSON.stringify(snapshot)}::jsonb,${h.fee},${h.fee},'Phiên lịch sử mẫu',${OPERATOR_ID},${h.entry}::timestamptz,${h.exit}::timestamptz) ON CONFLICT DO NOTHING`);
-        await tx.execute(sql`INSERT INTO payments (id,session_id,idempotency_key,amount_vnd,method,status,provider_ref,processed_by,processed_at,created_at) VALUES
-        (${payment},${session},${`seed-payment-${h.n}`},${h.fee},${h.n % 3 === 0 ? "TRANSFER" : h.n % 2 === 0 ? "CARD" : "CASH"},'PAID',${`SEED-${String(h.n).padStart(4, "0")}`},${OPERATOR_ID},${h.exit}::timestamptz,${h.exit}::timestamptz) ON CONFLICT DO NOTHING`);
+            INSERT INTO parking_zones (id, lot_id, name, floor, total_spaces) VALUES
+              (${ZONE_A_ID}, ${LOT_ID}, 'Khu A', 1, 2),
+              (${ZONE_B_ID}, ${LOT_ID}, 'Khu B', 1, 2)
+            ON CONFLICT DO NOTHING
+        `);
+        await tx.execute(sql`
+            INSERT INTO parking_spaces (id, zone_id, code, vehicle_type, status) VALUES
+              (${SLOT_A1_ID}, ${ZONE_A_ID}, 'A01', 'CAR', 'AVAILABLE'),
+              (${SLOT_A2_ID}, ${ZONE_A_ID}, 'A02', 'CAR', 'AVAILABLE'),
+              (${SLOT_B1_ID}, ${ZONE_B_ID}, 'B01', 'CAR', 'AVAILABLE'),
+              (${SLOT_B2_ID}, ${ZONE_B_ID}, 'B02', 'CAR', 'AVAILABLE')
+            ON CONFLICT DO NOTHING
+        `);
     }
 
-    const active = [
-        {
-            id: id("e1", 1),
-            detection: id("b2", 1),
-            plate: "51G-12345",
-            vehicle: "70000000-0000-0000-0000-000000000001",
-            type: "CAR",
-            space: carSpace(1),
-            price: CAR_PRICE_ID,
-            time: at(0, 8, 15),
-        },
-        {
-            id: id("e1", 2),
-            detection: id("b2", 2),
-            plate: "VISITOR-01",
-            vehicle: null,
-            type: "CAR",
-            space: carSpace(2),
-            price: CAR_PRICE_ID,
-            time: at(0, 10, 40),
-        },
-        {
-            id: id("e1", 3),
-            detection: id("b2", 3),
-            plate: "59P-67890",
-            vehicle: "70000000-0000-0000-0000-000000000002",
-            type: "MOTORBIKE",
-            space: bikeSpace(1),
-            price: BIKE_PRICE_ID,
-            time: at(0, 9, 5),
-        },
-    ];
-    for (const a of active) {
-        const activeSnapshot = {
-            baseFeeVnd: a.type === "CAR" ? 5000 : 2000,
-            baseMinutes: 60,
-            additionalFeeVnd: a.type === "CAR" ? 3000 : 1000,
-            additionalMinutes: 60,
-            maxDailyFeeVnd: a.type === "CAR" ? 100000 : 30000,
-        };
+    // Đồng bộ lại số lượng chỗ đỗ của từng khu vực và toàn bãi
+    await tx.execute(sql`
+        UPDATE parking_zones z
+        SET total_spaces = (SELECT count(*)::int FROM parking_spaces s WHERE s.zone_id = z.id)
+        WHERE z.lot_id = ${LOT_ID}
+    `);
+    await tx.execute(sql`
+        UPDATE parking_lots l
+        SET total_spaces = (
+            SELECT count(*)::int
+            FROM parking_spaces s
+            JOIN parking_zones z ON s.zone_id = z.id
+            WHERE z.lot_id = l.id
+        )
+        WHERE l.id = ${LOT_ID}
+    `);
+
+    // 4. Biểu phí mặc định (chỉ thêm nếu chưa có biểu phí nào)
+    const existingRules = await tx.execute(sql`SELECT count(*)::int AS cnt FROM pricing_rules WHERE lot_id = ${LOT_ID}`);
+    const ruleCount = Number((existingRules as unknown as Array<{ cnt: number }>)[0]?.cnt ?? 0);
+    if (ruleCount === 0) {
         await tx.execute(sql`
-    INSERT INTO plate_detections (id,external_event_id,camera_id,gate_id,plate_number,confidence,bounding_box,snapshot_url,captured_at,verified) VALUES
-      (${a.detection},${`seed-active-${a.plate}`},${CAMERA_ID},${GATE_ENTRY_ID},${a.plate},'0.98','{"x":0.19,"y":0.4,"width":0.32,"height":0.15}',${`/seed/plates/${a.plate}-active.jpg`},${a.time}::timestamptz,true) ON CONFLICT DO NOTHING`);
-        await tx.execute(sql`WITH inserted AS (
-      INSERT INTO parking_sessions (id,lot_id,vehicle_id,license_plate,vehicle_type,entry_gate_id,space_id,entry_detection_id,entry_time,status,pricing_rule_id,pricing_snapshot,notes,created_by,created_at,updated_at)
-            VALUES (${a.id},${LOT_ID},${a.vehicle},${a.plate.replace(/[.\s-]/g, "")},${a.type},${GATE_ENTRY_ID},${a.space},${a.detection},${a.time}::timestamptz,'PARKED',${a.price},${JSON.stringify(activeSnapshot)}::jsonb,'Phiên đang đỗ mẫu',${OPERATOR_ID},${a.time}::timestamptz,${a.time}::timestamptz)
-      ON CONFLICT DO NOTHING RETURNING space_id
-    ) UPDATE parking_spaces p SET status='OCCUPIED',updated_at=now() FROM inserted i WHERE p.id=i.space_id`);
-        await tx.execute(
-            sql`UPDATE parking_sessions SET pricing_snapshot=${JSON.stringify(activeSnapshot)}::jsonb,license_plate=${a.plate.replace(/[.\s-]/g, "")} WHERE id=${a.id} AND pricing_snapshot IS NULL`,
-        );
+            INSERT INTO pricing_rules (id, lot_id, vehicle_type, name, base_fee_vnd, base_minutes, additional_fee_vnd, additional_minutes, max_daily_fee_vnd) VALUES
+              (${CAR_PRICE_ID}, ${LOT_ID}, 'CAR', 'Xe ô tô - Tiêu chuẩn', 5000, 60, 3000, 60, 100000),
+              (${BIKE_PRICE_ID}, ${LOT_ID}, 'MOTORBIKE', 'Xe máy - Tiêu chuẩn', 2000, 60, 1000, 60, 30000)
+            ON CONFLICT DO NOTHING
+        `);
     }
 
-    for (let i = 1; i <= 14; i++)
+    // 5. Cổng vào & Cổng ra mặc định (chỉ thêm nếu chưa có cổng nào)
+    const existingGates = await tx.execute(sql`SELECT count(*)::int AS cnt FROM gates WHERE lot_id = ${LOT_ID}`);
+    const gateCount = Number((existingGates as unknown as Array<{ cnt: number }>)[0]?.cnt ?? 0);
+    if (gateCount === 0) {
         await tx.execute(sql`
-    INSERT INTO device_events (id,device_id,event_type,payload,recorded_at) VALUES
-      (${id("f1", i)},${DEVICE_ID},${i % 4 === 0 ? "RFID_READ" : "TELEMETRY"},${JSON.stringify(i % 4 === 0 ? { tagCode: `RFID-SEED-${i % 8 === 0 ? "BIKE" : "CAR"}-001`, accepted: true } : { temperatureC: 31 + (i % 3), signalDbm: -58 - i, barrier: i % 2 ? "closed" : "open" })}::jsonb,${at(-Math.floor((i - 1) / 2), 8 + (i % 2) * 6)}::timestamptz) ON CONFLICT DO NOTHING`);
+            INSERT INTO gates (id, lot_id, name, type, status, is_active) VALUES
+              (${GATE_ENTRY_ID}, ${LOT_ID}, 'Cổng vào chính', 'ENTRY', 'CLOSED', true),
+              (${GATE_EXIT_ID}, ${LOT_ID}, 'Cổng ra chính', 'EXIT', 'CLOSED', true)
+            ON CONFLICT DO NOTHING
+        `);
+    }
+
+    // 6. Camera cổng vào & cổng ra
+    await tx.execute(sql`
+        INSERT INTO cameras (id, gate_id, name, provider_camera_id, is_active)
+        SELECT ${CAMERA_ID}, id, 'Camera cổng vào', 'camera-entry', true
+        FROM gates WHERE id = ${GATE_ENTRY_ID}
+        ON CONFLICT (id) DO UPDATE SET
+          name = EXCLUDED.name,
+          provider_camera_id = EXCLUDED.provider_camera_id,
+          is_active = EXCLUDED.is_active
+    `);
+    await tx.execute(sql`
+        INSERT INTO cameras (id, gate_id, name, provider_camera_id, is_active)
+        SELECT ${EXIT_CAMERA_ID}, id, 'Camera cổng ra', 'camera-exit', true
+        FROM gates WHERE id = ${GATE_EXIT_ID}
+        ON CONFLICT (id) DO UPDATE SET
+          name = EXCLUDED.name,
+          provider_camera_id = EXCLUDED.provider_camera_id,
+          is_active = EXCLUDED.is_active
+    `);
+
+    // 7. Thiết bị điều khiển ESP32 trung tâm
+    const hasEntryGate = await tx.execute(sql`SELECT id FROM gates WHERE id = ${GATE_ENTRY_ID}`);
+    const deviceGateId = (hasEntryGate as unknown as Array<{ id: string }>)[0]?.id ?? null;
+    await tx.execute(sql`
+        INSERT INTO devices (id, gate_id, name, type, serial_number, firmware_version, capabilities, status, last_seen_at, metadata, is_active) VALUES
+          (${DEVICE_ID}, ${deviceGateId}, 'ESP32 Điều khiển Cổng & Cảm biến 4 Slot (MQTT)', 'ESP32', 'ESP32-CTRL-01', '2.0.0-MQTT', '["rfid.read","vehicle.presence","barrier.open","barrier.close","barrier.status","display.show_message","buzzer.beep"]', 'ONLINE', now(), '{"protocol":"mqtt","lcdEntry":"0x27","lcdExit":"0x26","servoEntryPin":13,"servoExitPin":14,"slots":4}', true)
+        ON CONFLICT (id) DO UPDATE SET
+          name = EXCLUDED.name,
+          serial_number = EXCLUDED.serial_number,
+          firmware_version = EXCLUDED.firmware_version,
+          capabilities = EXCLUDED.capabilities
+    `);
 });
 
-console.log("Demo data seeded successfully.");
+console.log("Real system configuration ready (mock data removed).");
 await db.$client.end();

@@ -225,4 +225,25 @@ export declare const parkingRouter: import("@trpc/server").TRPCBuiltRouter<{
             code: import("@trpc/server").TRPC_ERROR_CODE_NUMBER;
         };
     }>;
+    removePricingRule: import("@trpc/server").TRPCMutationProcedure<{
+        input: {
+            id: string;
+        };
+        output: {
+            ok: boolean;
+            id: string;
+        };
+        meta: object;
+        errorShape: {
+            message: string;
+            data: {
+                stack: undefined;
+                zodError: z.typeToFlattenedError<any, string> | null;
+                code: import("@trpc/server").TRPC_ERROR_CODE_KEY;
+                httpStatus: number;
+                path?: string;
+            };
+            code: import("@trpc/server").TRPC_ERROR_CODE_NUMBER;
+        };
+    }>;
 }>>;

@@ -80,12 +80,33 @@ export const devicesRouter = router({
         }),
 
     liveState: protectedProcedure.query(async () => {
+        await hardwareController.syncSlotSensorsFromDb().catch(() => {});
         const counts = await hardwareController.getParkingCounts();
         return {
             ...hardwareController.getLiveState(),
             counts,
         };
     }),
+
+    updateSlotSensor: operatorProcedure
+        .input(
+            z.object({
+                slotIndex: z.number().int().min(1).max(4),
+                occupied: z.boolean().optional(),
+                distanceCm: z.number().optional(),
+                forceConfirm: z.boolean().default(false),
+            }),
+        )
+        .mutation(async ({ input }) => {
+            await hardwareController.handleSlotSensorMqtt({
+                slot: input.slotIndex,
+                occupied: input.occupied,
+                distanceCm: input.distanceCm,
+                forceConfirm: input.forceConfirm,
+                source: "OPERATOR_SENSOR",
+            });
+            return hardwareController.getLiveState().slotSensors[input.slotIndex - 1];
+        }),
 
     history: protectedProcedure
         .input(z.object({ deviceId: z.string().uuid(), page: z.number().int().positive().default(1) }))
@@ -174,7 +195,7 @@ export const devicesRouter = router({
                 "device.command",
                 "device",
                 device.id,
-                config.integrationMode === "mqtt" ? "Điều khiển thiết bị qua MQTT" : "Điều khiển mô phỏng",
+                config.integrationMode === "mqtt" ? "Điều khiển thiết bị qua MQTT" : "Điều khiển phần cứng",
             );
             return { commandId: row!.id, status, message: result.message, mode: config.integrationMode };
         }),

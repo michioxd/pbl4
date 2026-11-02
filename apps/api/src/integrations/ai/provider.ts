@@ -4,6 +4,7 @@ import { config } from "../../config.ts";
 import { db, type DB } from "../../db/client.ts";
 import { cameras, plateDetections } from "../../db/schema/index.ts";
 import { DetectorWsConsumer, detectorWireSchema, type DetectorWireEvent } from "./detector-ws.ts";
+import { hardwareController } from "../devices/hardware-controller.ts";
 import WebSocket from "ws";
 
 export const boundingBoxSchema = z
@@ -146,6 +147,13 @@ export class DetectorDetectionProvider implements PlateDetectionProvider {
                 capturedAt: new Date(event.capturedAt),
             })
             .onConflictDoNothing({ target: plateDetections.externalEventId });
+        if (event.plateNumber) {
+            await hardwareController.onPlateDetected({
+                direction: validated.camera === "exit" ? "EXIT" : "ENTRY",
+                plateNumber: event.plateNumber,
+                confidence: event.confidence,
+            });
+        }
     }
 
     private async publishPreview(wire: DetectorWireEvent): Promise<void> {
@@ -187,6 +195,13 @@ export class DetectorDetectionProvider implements PlateDetectionProvider {
         }
         this.previewStats.set(wire.camera, stats);
         emitPlatePreview(event);
+        if (event.plateNumber) {
+            void hardwareController.onPlateDetected({
+                direction: wire.camera === "exit" ? "EXIT" : "ENTRY",
+                plateNumber: event.plateNumber,
+                confidence: event.confidence,
+            });
+        }
     }
 
     getLatestDetection(camera: "entry" | "exit"): DetectorWireEvent | undefined {
@@ -336,7 +351,6 @@ export async function resolvePlateDetection(camera: "entry" | "exit"): Promise<D
     if (fresh) return fresh;
     if (recent && Date.now() - Date.parse(recent.timestamp) < 30_000) return recent;
 
-    // Fallback 1: Check HTTP AI Detector Server (port 8000) if running
     try {
         const res = await fetch(`${config.detectorUrl}/status`, {
             signal: AbortSignal.timeout(1500),
@@ -368,7 +382,6 @@ export async function resolvePlateDetection(camera: "entry" | "exit"): Promise<D
         // HTTP detector not reachable
     }
 
-    // Fallback 2: Check recent plate_detections in DB (within last 60s)
     try {
         const cutoff = new Date(Date.now() - 60_000);
         const [recentDb] = await db

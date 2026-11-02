@@ -8,6 +8,21 @@ from typing import Any, Callable
 import urllib.request
 import urllib.error
 
+# Vo hieu hoa tu dong tai package cua YOLOv5 / Ultralytics
+import os
+import tempfile
+_tmp_pbl = os.path.join(tempfile.gettempdir(), "pbl4_cache")
+os.makedirs(_tmp_pbl, exist_ok=True)
+os.environ["YOLO_CONFIG_DIR"] = _tmp_pbl
+os.environ["MPLCONFIGDIR"] = _tmp_pbl
+os.environ["YOLOv5_AUTOINSTALL"] = "false"
+os.environ["ULTRALYTICS_AUTOINSTALL"] = "0"
+try:
+    import ultralytics.utils.checks as _checks
+    _checks.check_requirements = lambda *args, **kwargs: True
+except Exception:
+    pass
+
 import cv2
 import numpy as np
 

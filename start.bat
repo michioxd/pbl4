@@ -112,6 +112,8 @@ echo  [OK] Co so du lieu da san sang!
 REM 4. Kiem tra va chuan bi AI License Plate Detector (Python)
 echo.
 echo [4/5] Kiem tra dich vu AI Detector [Python]...
+set YOLOv5_AUTOINSTALL=false
+set ULTRALYTICS_AUTOINSTALL=0
 set "PY_CMD="
 where python >nul 2>nul
 if %errorlevel% equ 0 set "PY_CMD=python"

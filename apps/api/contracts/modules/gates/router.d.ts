@@ -101,8 +101,8 @@ export declare const gatesRouter: import("@trpc/server").TRPCBuiltRouter<{
         input: {
             gateId?: string | undefined;
             from?: string | undefined;
-            page?: number | undefined;
             to?: string | undefined;
+            page?: number | undefined;
         };
         output: {
             items: {
@@ -138,12 +138,34 @@ export declare const gatesRouter: import("@trpc/server").TRPCBuiltRouter<{
     }>;
     save: import("@trpc/server").TRPCMutationProcedure<{
         input: {
-            id: string;
             name: string;
             isActive: boolean;
             status: "MAINTENANCE" | "OPEN" | "CLOSED";
+            id?: string | undefined;
+            type?: "ENTRY" | "EXIT" | "BOTH" | undefined;
         };
         output: {
+            id: string;
+        };
+        meta: object;
+        errorShape: {
+            message: string;
+            data: {
+                stack: undefined;
+                zodError: z.typeToFlattenedError<any, string> | null;
+                code: import("@trpc/server").TRPC_ERROR_CODE_KEY;
+                httpStatus: number;
+                path?: string;
+            };
+            code: import("@trpc/server").TRPC_ERROR_CODE_NUMBER;
+        };
+    }>;
+    remove: import("@trpc/server").TRPCMutationProcedure<{
+        input: {
+            id: string;
+        };
+        output: {
+            ok: boolean;
             id: string;
         };
         meta: object;
@@ -189,7 +211,7 @@ export declare const gatesRouter: import("@trpc/server").TRPCBuiltRouter<{
             cameraId: string;
         };
         output: {
-            mode: "mock";
+            mode: "live";
             access: {
                 protocol: "websocket";
                 streamUrl: string;

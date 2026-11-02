@@ -28,7 +28,6 @@ export function AdminPage({ canWrite }: { canWrite: boolean }) {
         [id, setId] = useState<string>(),
         [username, setUsername] = useState(""),
         [fullName, setFullName] = useState(""),
-        [email, setEmail] = useState(""),
         [role, setRole] = useState<Role>("OPERATOR"),
         [password, setPassword] = useState(""),
         [isActive, setActive] = useState(true);
@@ -46,7 +45,6 @@ export function AdminPage({ canWrite }: { canWrite: boolean }) {
                 id,
                 username,
                 fullName,
-                email: email || undefined,
                 role,
                 password: password || undefined,
                 isActive,
@@ -60,7 +58,6 @@ export function AdminPage({ canWrite }: { canWrite: boolean }) {
         setId(u?.id);
         setUsername(u?.username ?? "");
         setFullName(u?.fullName ?? "");
-        setEmail(u?.email ?? "");
         setRole(u?.role ?? "OPERATOR");
         setPassword("");
         setActive(u?.isActive ?? true);
@@ -100,7 +97,6 @@ export function AdminPage({ canWrite }: { canWrite: boolean }) {
                     columns={[
                         { label: "Tên đăng nhập", render: (u) => u.username },
                         { label: "Họ tên", render: (u) => u.fullName },
-                        { label: "Email", render: (u) => u.email || "—" },
                         { label: "Vai trò", render: (u) => labels[u.role] },
                         { label: "Trạng thái", render: (u) => (u.isActive ? "Hoạt động" : "Đã khóa") },
                         {
@@ -154,12 +150,6 @@ export function AdminPage({ canWrite }: { canWrite: boolean }) {
                                 label="Họ tên"
                                 value={fullName}
                                 onChange={(e) => setFullName(e.target.value)}
-                            />
-                            <TextField
-                                type="email"
-                                label="Email"
-                                value={email}
-                                onChange={(e) => setEmail(e.target.value)}
                             />
                             <TextField
                                 select

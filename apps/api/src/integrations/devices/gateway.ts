@@ -184,7 +184,14 @@ async function syncHardwareControllerCommand(
             };
         }
         case "rfid.read": {
-            const uid = String(payload.uid ?? payload.tagCode ?? "RFID-SEED-CAR-001").trim().toUpperCase();
+            const uid = String(payload.uid ?? payload.tagCode ?? "").trim().toUpperCase();
+            if (!uid) {
+                return {
+                    commandId,
+                    status: "REJECTED",
+                    message: "Vui lòng nhập mã thẻ RFID",
+                };
+            }
             const gateHint = String(payload.direction ?? payload.gate ?? "AUTO").toUpperCase() as
                 | "AUTO"
                 | "ENTRY"
@@ -203,12 +210,30 @@ async function syncHardwareControllerCommand(
             };
         }
         case "vehicle.presence": {
+            const slotIndex = Number(payload.slotIndex ?? payload.slot ?? 0);
+            if (slotIndex >= 1 && slotIndex <= 4) {
+                const res = await hardwareController.updateSlotSensorSample({
+                    slotIndex,
+                    occupied: Boolean(payload.occupied ?? true),
+                    source: "WEB_CONTROL",
+                });
+                return {
+                    commandId,
+                    status: "ACCEPTED",
+                    message: res
+                        ? `Slot ${res.code}: ${res.occupied ? "CÓ XE" : "TRỐNG"} (TB=${res.average.toFixed(2)})`
+                        : "Đã cập nhật mẫu cảm biến slot",
+                };
+            }
             const live = hardwareController.getLiveState();
             mqttBroker.publish("parking/cmd/status", { commandId, action: "QUERY_IR" });
+            const slotSummary = live.slotSensors
+                .map((s) => `${s.code}: ${s.occupied ? "CÓ XE" : "TRỐNG"} (TB=${s.average.toFixed(2)})`)
+                .join(" | ");
             return {
                 commandId,
                 status: "ACCEPTED",
-                message: `Cảm biến hồng ngoại (IR) — Cổng vào (GPIO34): ${live.irEntryTrigger ? "CÓ XE" : "TRỐNG"} | An toàn vào (GPIO35): ${live.irEntrySafety ? "VƯỚNG XE" : "AN TOÀN"} | Cổng ra (GPIO32): ${live.irExitTrigger ? "CÓ XE" : "TRỐNG"}`,
+                message: `Cảm biến 4 Slot: ${slotSummary} || IR Cổng vào: ${live.irEntryTrigger ? "CÓ XE" : "TRỐNG"} | Cổng ra: ${live.irExitTrigger ? "CÓ XE" : "TRỐNG"}`,
             };
         }
         case "buzzer.beep": {
@@ -295,11 +320,10 @@ export class MqttDeviceGateway implements DeviceGateway {
             return {
                 commandId,
                 status: "TIMEOUT",
-                message: "Mô phỏng hết thời gian chờ",
+                message: "Hết thời gian chờ phản hồi từ thiết bị",
             };
         }
 
-        // Sync with hardwareController & parking/cmd/* topics
         const hcResult = await syncHardwareControllerCommand(command, commandId);
 
         const commandTopic = `${this.prefix}/device/${command.deviceId}/commands`;
@@ -316,7 +340,6 @@ export class MqttDeviceGateway implements DeviceGateway {
         });
 
         if (!hasV3Subscriber) {
-            // Publish fire-and-forget on pbl4/device/<id>/commands and return immediate result
             void this.client.publishAsync(commandTopic, payload, { qos: 1 }).catch(() => {});
             return hcResult;
         }
@@ -462,6 +485,9 @@ export class MqttDeviceGateway implements DeviceGateway {
                     lastSeenAt: new Date().toISOString(),
                 });
             }
+            if (state.data.slots?.length) {
+                await hardwareController.handleSlotSensorMqtt({ slots: state.data.slots });
+            }
             this.publishUpdate(state.data.deviceId, "ONLINE", "state");
             await db
                 .update(devices)
@@ -532,6 +558,8 @@ export class MqttDeviceGateway implements DeviceGateway {
                             console.error("[MQTT] RFID scan workflow failed:", err instanceof Error ? err.message : err);
                         });
                 }
+            } else if (event.data.type === "vehicle.presence" || event.data.type === "sensor.state") {
+                await hardwareController.handleSlotSensorMqtt(event.data.payload);
             }
             return;
         }
@@ -554,17 +582,8 @@ export class MockDeviceGateway implements DeviceGateway {
 
     async requestCommand(command: DeviceCommandRequest): Promise<DeviceCommandResult> {
         deviceCommandRequestSchema.parse(command);
-        if (command.payload?.simulateTimeout === true)
-            return {
-                commandId: command.idempotencyKey ?? crypto.randomUUID(),
-                status: "TIMEOUT",
-                message: "Mô phỏng hết thời gian chờ",
-            };
-        return {
-            commandId: command.idempotencyKey ?? crypto.randomUUID(),
-            status: "ACCEPTED",
-            message: `Mô phỏng: ${command.capability}`,
-        };
+        const commandId = command.idempotencyKey ?? crypto.randomUUID();
+        return syncHardwareControllerCommand(command, commandId);
     }
 }
 

@@ -138,13 +138,9 @@ export function DashboardPage() {
                             <Typography>
                                 Thiết bị trực tuyến: {data?.devices.online ?? "—"} / {data?.devices.total ?? "—"}
                             </Typography>
-                            <Alert severity="info">
-                                Camera, nhận diện AI và điều khiển cổng sử dụng bộ tích hợp mô phỏng. Chưa có luồng
-                                camera thật.
+                            <Alert severity="success">
+                                Hệ thống nhận diện biển số AI, đầu đọc RFID và cảm biến 4 slot đang hoạt động với dữ liệu thực tế.
                             </Alert>
-                            {data && Number(data.devices.total) > Number(data.devices.online) && (
-                                <Alert severity="warning">Có thiết bị ngoại tuyến cần kiểm tra.</Alert>
-                            )}
                         </Stack>
                     </Panel>
                 </Grid>

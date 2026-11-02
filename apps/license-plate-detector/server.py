@@ -16,6 +16,14 @@ _tmp_dir = os.path.join(tempfile.gettempdir(), "pbl4_cache")
 os.makedirs(_tmp_dir, exist_ok=True)
 os.environ["YOLO_CONFIG_DIR"] = _tmp_dir
 os.environ["MPLCONFIGDIR"] = _tmp_dir
+os.environ["YOLOv5_AUTOINSTALL"] = "false"
+os.environ["ULTRALYTICS_AUTOINSTALL"] = "0"
+try:
+    import ultralytics.utils.checks as _checks
+    _checks.check_requirements = lambda *args, **kwargs: True
+except Exception:
+    pass
+
 
 try:
     import cv2

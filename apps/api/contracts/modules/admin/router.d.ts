@@ -76,8 +76,8 @@ export declare const adminRouter: import("@trpc/server").TRPCBuiltRouter<{
         input: {
             search?: string | undefined;
             from?: string | undefined;
-            page?: number | undefined;
             to?: string | undefined;
+            page?: number | undefined;
         };
         output: {
             items: {

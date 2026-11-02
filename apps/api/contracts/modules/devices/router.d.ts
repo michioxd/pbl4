@@ -89,8 +89,11 @@ export declare const devicesRouter: import("@trpc/server").TRPCBuiltRouter<{
                 lastRfidUid: string | null;
                 lastRfidAt: string | null;
                 lastActionMessage: string | null;
+                entryScreenMessage: string;
+                exitScreenMessage: string;
                 lcd1Lines: [string, string, string, string];
                 lcd2Lines: [string, string, string, string];
+                slotSensors: import("../../integrations/devices/hardware-controller.ts").SlotSensorState[];
             };
         };
         meta: object;
@@ -142,9 +145,33 @@ export declare const devicesRouter: import("@trpc/server").TRPCBuiltRouter<{
             lastRfidUid: string | null;
             lastRfidAt: string | null;
             lastActionMessage: string | null;
+            entryScreenMessage: string;
+            exitScreenMessage: string;
             lcd1Lines: [string, string, string, string];
             lcd2Lines: [string, string, string, string];
+            slotSensors: import("../../integrations/devices/hardware-controller.ts").SlotSensorState[];
         };
+        meta: object;
+        errorShape: {
+            message: string;
+            data: {
+                stack: undefined;
+                zodError: z.typeToFlattenedError<any, string> | null;
+                code: import("@trpc/server").TRPC_ERROR_CODE_KEY;
+                httpStatus: number;
+                path?: string;
+            };
+            code: import("@trpc/server").TRPC_ERROR_CODE_NUMBER;
+        };
+    }>;
+    updateSlotSensor: import("@trpc/server").TRPCMutationProcedure<{
+        input: {
+            slotIndex: number;
+            occupied?: boolean | undefined;
+            distanceCm?: number | undefined;
+            forceConfirm?: boolean | undefined;
+        };
+        output: import("../../integrations/devices/hardware-controller.ts").SlotSensorState | undefined;
         meta: object;
         errorShape: {
             message: string;
@@ -214,8 +241,11 @@ export declare const devicesRouter: import("@trpc/server").TRPCBuiltRouter<{
                 lastRfidUid: string | null;
                 lastRfidAt: string | null;
                 lastActionMessage: string | null;
+                entryScreenMessage: string;
+                exitScreenMessage: string;
                 lcd1Lines: [string, string, string, string];
                 lcd2Lines: [string, string, string, string];
+                slotSensors: import("../../integrations/devices/hardware-controller.ts").SlotSensorState[];
             };
         };
         meta: object;

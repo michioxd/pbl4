@@ -373,6 +373,27 @@ export declare const appRouter: import("@trpc/server").TRPCBuiltRouter<{
                 code: import("@trpc/server").TRPC_ERROR_CODE_NUMBER;
             };
         }>;
+        removePricingRule: import("@trpc/server").TRPCMutationProcedure<{
+            input: {
+                id: string;
+            };
+            output: {
+                ok: boolean;
+                id: string;
+            };
+            meta: object;
+            errorShape: {
+                message: string;
+                data: {
+                    stack: undefined;
+                    zodError: import("zod").typeToFlattenedError<any, string> | null;
+                    code: import("@trpc/server").TRPC_ERROR_CODE_KEY;
+                    httpStatus: number;
+                    path?: string;
+                };
+                code: import("@trpc/server").TRPC_ERROR_CODE_NUMBER;
+            };
+        }>;
     }>>;
     vehicles: import("@trpc/server").TRPCBuiltRouter<{
         ctx: import("./context.ts").Context;
@@ -551,8 +572,8 @@ export declare const appRouter: import("@trpc/server").TRPCBuiltRouter<{
                 search?: string | undefined;
                 status?: "PARKED" | "AWAITING_PAYMENT" | "PAID" | "EXITING" | "COMPLETED" | "DISPUTED" | "CANCELLED" | undefined;
                 from?: string | undefined;
-                page?: number | undefined;
                 to?: string | undefined;
+                page?: number | undefined;
                 visitorOnly?: boolean | undefined;
             };
             output: {
@@ -697,7 +718,7 @@ export declare const appRouter: import("@trpc/server").TRPCBuiltRouter<{
                 vehicleType: "CAR" | "MOTORBIKE" | "TRUCK" | "BUS" | "OTHER";
                 licensePlate: string;
                 entryGateId: string;
-                spaceId: string;
+                spaceId?: string | undefined;
                 entryDetectionId?: string | undefined;
             };
             output: {
@@ -998,8 +1019,8 @@ export declare const appRouter: import("@trpc/server").TRPCBuiltRouter<{
             input: {
                 gateId?: string | undefined;
                 from?: string | undefined;
-                page?: number | undefined;
                 to?: string | undefined;
+                page?: number | undefined;
             };
             output: {
                 items: {
@@ -1035,12 +1056,34 @@ export declare const appRouter: import("@trpc/server").TRPCBuiltRouter<{
         }>;
         save: import("@trpc/server").TRPCMutationProcedure<{
             input: {
-                id: string;
                 name: string;
                 isActive: boolean;
                 status: "MAINTENANCE" | "OPEN" | "CLOSED";
+                id?: string | undefined;
+                type?: "ENTRY" | "EXIT" | "BOTH" | undefined;
             };
             output: {
+                id: string;
+            };
+            meta: object;
+            errorShape: {
+                message: string;
+                data: {
+                    stack: undefined;
+                    zodError: import("zod").typeToFlattenedError<any, string> | null;
+                    code: import("@trpc/server").TRPC_ERROR_CODE_KEY;
+                    httpStatus: number;
+                    path?: string;
+                };
+                code: import("@trpc/server").TRPC_ERROR_CODE_NUMBER;
+            };
+        }>;
+        remove: import("@trpc/server").TRPCMutationProcedure<{
+            input: {
+                id: string;
+            };
+            output: {
+                ok: boolean;
                 id: string;
             };
             meta: object;
@@ -1086,7 +1129,7 @@ export declare const appRouter: import("@trpc/server").TRPCBuiltRouter<{
                 cameraId: string;
             };
             output: {
-                mode: "mock";
+                mode: "live";
                 access: {
                     protocol: "websocket";
                     streamUrl: string;
@@ -1259,8 +1302,11 @@ export declare const appRouter: import("@trpc/server").TRPCBuiltRouter<{
                     lastRfidUid: string | null;
                     lastRfidAt: string | null;
                     lastActionMessage: string | null;
+                    entryScreenMessage: string;
+                    exitScreenMessage: string;
                     lcd1Lines: [string, string, string, string];
                     lcd2Lines: [string, string, string, string];
+                    slotSensors: import("../integrations/devices/hardware-controller.ts").SlotSensorState[];
                 };
             };
             meta: object;
@@ -1312,9 +1358,33 @@ export declare const appRouter: import("@trpc/server").TRPCBuiltRouter<{
                 lastRfidUid: string | null;
                 lastRfidAt: string | null;
                 lastActionMessage: string | null;
+                entryScreenMessage: string;
+                exitScreenMessage: string;
                 lcd1Lines: [string, string, string, string];
                 lcd2Lines: [string, string, string, string];
+                slotSensors: import("../integrations/devices/hardware-controller.ts").SlotSensorState[];
             };
+            meta: object;
+            errorShape: {
+                message: string;
+                data: {
+                    stack: undefined;
+                    zodError: import("zod").typeToFlattenedError<any, string> | null;
+                    code: import("@trpc/server").TRPC_ERROR_CODE_KEY;
+                    httpStatus: number;
+                    path?: string;
+                };
+                code: import("@trpc/server").TRPC_ERROR_CODE_NUMBER;
+            };
+        }>;
+        updateSlotSensor: import("@trpc/server").TRPCMutationProcedure<{
+            input: {
+                slotIndex: number;
+                occupied?: boolean | undefined;
+                distanceCm?: number | undefined;
+                forceConfirm?: boolean | undefined;
+            };
+            output: import("../integrations/devices/hardware-controller.ts").SlotSensorState | undefined;
             meta: object;
             errorShape: {
                 message: string;
@@ -1384,8 +1454,11 @@ export declare const appRouter: import("@trpc/server").TRPCBuiltRouter<{
                     lastRfidUid: string | null;
                     lastRfidAt: string | null;
                     lastActionMessage: string | null;
+                    entryScreenMessage: string;
+                    exitScreenMessage: string;
                     lcd1Lines: [string, string, string, string];
                     lcd2Lines: [string, string, string, string];
+                    slotSensors: import("../integrations/devices/hardware-controller.ts").SlotSensorState[];
                 };
             };
             meta: object;
@@ -1627,8 +1700,8 @@ export declare const appRouter: import("@trpc/server").TRPCBuiltRouter<{
             input: {
                 search?: string | undefined;
                 from?: string | undefined;
-                page?: number | undefined;
                 to?: string | undefined;
+                page?: number | undefined;
             };
             output: {
                 items: {
