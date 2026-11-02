@@ -17,7 +17,9 @@ import {
     vehicles,
 } from "../../db/schema/index.ts";
 import { calculateFeeVnd, type PricingSnapshot } from "../../modules/sessions/pricing.ts";
+import { publishRfidProcess } from "../../modules/sessions/rfid-events.ts";
 import { config } from "../../config.ts";
+import { publishDeviceRealtimeUpdate } from "./gateway.ts";
 import { mqttBroker } from "./mqtt-broker.ts";
 
 const DEFAULT_DEVICE_ID = "80000000-0000-0000-0000-000000000001";
@@ -184,6 +186,7 @@ class HardwareController {
         } catch (err) {
             console.error("[Hardware] Failed to mark device online:", err);
         }
+        publishDeviceRealtimeUpdate({ deviceId: DEFAULT_DEVICE_ID, status: "ONLINE", reason: "availability" });
     }
 
     private async handleStatusEvent(data: Record<string, unknown>, clientId: string) {
@@ -237,6 +240,7 @@ class HardwareController {
                 },
             });
         }
+        publishDeviceRealtimeUpdate({ deviceId: DEFAULT_DEVICE_ID, status: "ONLINE", reason: "state" });
     }
 
     private async handleCommandAck(data: Record<string, unknown>) {
@@ -458,6 +462,7 @@ class HardwareController {
                 blocked,
             },
         });
+        publishDeviceRealtimeUpdate({ deviceId: DEFAULT_DEVICE_ID, status: "ONLINE", reason: "event" });
     }
 
     public async processRfidTap(params: {
@@ -573,6 +578,19 @@ class HardwareController {
                 eventType: "RFID_READ",
                 payload: { tagCode: uid, licensePlate, direction: "ENTRY", accepted: false, reason: "LOT_FULL" },
             });
+            publishRfidProcess({
+                gateId: ENTRY_GATE_ID,
+                direction: "ENTRY",
+                uid,
+                member: Boolean(vehicleId),
+                plate: licensePlate,
+                entryPlate: licensePlate,
+                feeVnd: null,
+                accepted: false,
+                message,
+                occurredAt: new Date().toISOString(),
+            });
+            publishDeviceRealtimeUpdate({ deviceId: DEFAULT_DEVICE_ID, status: "ONLINE", reason: "event" });
             return {
                 ok: false,
                 direction: "ENTRY" as const,
@@ -690,6 +708,20 @@ class HardwareController {
             `TRONG: ${counts.available}/${counts.total} CHO`,
         ]);
         await this.sendBarrierCommand("ENTRY", "OPEN", 6000);
+
+        publishRfidProcess({
+            gateId: ENTRY_GATE_ID,
+            direction: "ENTRY",
+            uid,
+            member: Boolean(vehicleId),
+            plate: licensePlate,
+            entryPlate: licensePlate,
+            feeVnd: null,
+            accepted: true,
+            message,
+            occurredAt: new Date().toISOString(),
+        });
+        publishDeviceRealtimeUpdate({ deviceId: DEFAULT_DEVICE_ID, status: "ONLINE", reason: "event" });
 
         return {
             ok: true,
@@ -818,6 +850,21 @@ class HardwareController {
             `OTO: ${counts.availableCar} | XE MAY: ${counts.availableBike}`,
             "MOI QUET THE RFID...",
         ]);
+
+        publishRfidProcess({
+            gateId: EXIT_GATE_ID,
+            direction: "EXIT",
+            uid,
+            member: Boolean(session.vehicleId),
+            plate: session.licensePlate,
+            entryPlate: session.licensePlate,
+            feeVnd,
+            durationMinutes,
+            accepted: true,
+            message,
+            occurredAt: new Date().toISOString(),
+        });
+        publishDeviceRealtimeUpdate({ deviceId: DEFAULT_DEVICE_ID, status: "ONLINE", reason: "event" });
 
         return {
             ok: true,

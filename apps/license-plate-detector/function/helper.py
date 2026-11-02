@@ -16,7 +16,7 @@ def read_plate(yolo_license_plate, im):
     LP_type = "1"
     results = yolo_license_plate(im)
     bb_list = results.pandas().xyxy[0].values.tolist()
-    if len(bb_list) == 0 or len(bb_list) < 4 or len(bb_list) > 12:
+    if len(bb_list) < 4 or len(bb_list) > 12:
         return "unknown"
     center_list = []
     y_mean = 0
@@ -41,7 +41,6 @@ def read_plate(yolo_license_plate, im):
                 LP_type = "2"
 
     y_mean = int(int(y_sum) / len(bb_list))
-    size = results.pandas().s
 
     # 1 line plates and 2 line plates
     line_1 = []

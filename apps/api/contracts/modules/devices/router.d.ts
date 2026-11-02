@@ -1,4 +1,5 @@
 import { z } from "zod";
+import { type DeviceRealtimeUpdate } from "../../integrations/devices/gateway.ts";
 export declare const devicesRouter: import("@trpc/server").TRPCBuiltRouter<{
     ctx: import("../../trpc/context.ts").Context;
     meta: object;
@@ -15,6 +16,22 @@ export declare const devicesRouter: import("@trpc/server").TRPCBuiltRouter<{
     };
     transformer: false;
 }, import("@trpc/server").TRPCDecorateCreateRouterOptions<{
+    onUpdate: import("@trpc/server").TRPCSubscriptionProcedure<{
+        input: void;
+        output: AsyncIterable<DeviceRealtimeUpdate, void, any>;
+        meta: object;
+        errorShape: {
+            message: string;
+            data: {
+                stack: undefined;
+                zodError: z.typeToFlattenedError<any, string> | null;
+                code: import("@trpc/server").TRPC_ERROR_CODE_KEY;
+                httpStatus: number;
+                path?: string;
+            };
+            code: import("@trpc/server").TRPC_ERROR_CODE_NUMBER;
+        };
+    }>;
     list: import("@trpc/server").TRPCQueryProcedure<{
         input: {
             search?: string | undefined;
@@ -23,6 +40,11 @@ export declare const devicesRouter: import("@trpc/server").TRPCBuiltRouter<{
         };
         output: {
             items: {
+                reportedSlots: {
+                    id: string;
+                    sensorId: string;
+                    occupied?: boolean | undefined;
+                }[];
                 id: string;
                 gateId: string | null;
                 name: string;
@@ -38,6 +60,7 @@ export declare const devicesRouter: import("@trpc/server").TRPCBuiltRouter<{
                 updatedAt: Date;
             }[];
             total: number;
+            mode: string;
             live: {
                 mqtt: {
                     mode: "embedded-broker" | "external-broker" | "starting";
@@ -71,6 +94,17 @@ export declare const devicesRouter: import("@trpc/server").TRPCBuiltRouter<{
             };
         };
         meta: object;
+        errorShape: {
+            message: string;
+            data: {
+                stack: undefined;
+                zodError: z.typeToFlattenedError<any, string> | null;
+                code: import("@trpc/server").TRPC_ERROR_CODE_KEY;
+                httpStatus: number;
+                path?: string;
+            };
+            code: import("@trpc/server").TRPC_ERROR_CODE_NUMBER;
+        };
     }>;
     liveState: import("@trpc/server").TRPCQueryProcedure<{
         input: void;
@@ -112,6 +146,17 @@ export declare const devicesRouter: import("@trpc/server").TRPCBuiltRouter<{
             lcd2Lines: [string, string, string, string];
         };
         meta: object;
+        errorShape: {
+            message: string;
+            data: {
+                stack: undefined;
+                zodError: z.typeToFlattenedError<any, string> | null;
+                code: import("@trpc/server").TRPC_ERROR_CODE_KEY;
+                httpStatus: number;
+                path?: string;
+            };
+            code: import("@trpc/server").TRPC_ERROR_CODE_NUMBER;
+        };
     }>;
     history: import("@trpc/server").TRPCQueryProcedure<{
         input: {
@@ -140,7 +185,7 @@ export declare const devicesRouter: import("@trpc/server").TRPCBuiltRouter<{
                 payload: unknown;
                 recordedAt: Date;
             }[];
-            mode: "mqtt";
+            mode: string;
             live: {
                 mqtt: {
                     mode: "embedded-broker" | "external-broker" | "starting";
@@ -174,19 +219,41 @@ export declare const devicesRouter: import("@trpc/server").TRPCBuiltRouter<{
             };
         };
         meta: object;
+        errorShape: {
+            message: string;
+            data: {
+                stack: undefined;
+                zodError: z.typeToFlattenedError<any, string> | null;
+                code: import("@trpc/server").TRPC_ERROR_CODE_KEY;
+                httpStatus: number;
+                path?: string;
+            };
+            code: import("@trpc/server").TRPC_ERROR_CODE_NUMBER;
+        };
     }>;
     command: import("@trpc/server").TRPCMutationProcedure<{
         input: {
             deviceId: string;
-            command: "rfid.read" | "vehicle.presence" | "barrier.open" | "barrier.close" | "barrier.status" | "display.show_message" | "buzzer.beep";
+            command: "display.show_message" | "rfid.read" | "vehicle.presence" | "barrier.open" | "barrier.close" | "barrier.status" | "buzzer.beep";
             payload?: Record<string, unknown> | undefined;
         };
         output: {
             commandId: string;
             status: "COMPLETED" | "FAILED" | "TIMEOUT";
             message: string | undefined;
-            mode: "mqtt";
+            mode: string;
         };
         meta: object;
+        errorShape: {
+            message: string;
+            data: {
+                stack: undefined;
+                zodError: z.typeToFlattenedError<any, string> | null;
+                code: import("@trpc/server").TRPC_ERROR_CODE_KEY;
+                httpStatus: number;
+                path?: string;
+            };
+            code: import("@trpc/server").TRPC_ERROR_CODE_NUMBER;
+        };
     }>;
 }>>;

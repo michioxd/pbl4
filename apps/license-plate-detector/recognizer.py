@@ -64,14 +64,18 @@ class PlateRecognizer:
         if not ocr_file.exists():
             ocr_file = root / "model" / "LP_ocr.pt"
 
+        yolov5_local = root / "yolov5"
+        hub_source = "local" if (yolov5_local / "hubconf.py").exists() else "github"
+        hub_repo = str(yolov5_local) if hub_source == "local" else "ultralytics/yolov5"
+
         LOGGER.info("Loading detector model: %s", detector_file)
         self.detector = torch.hub.load(
-            str(root / "yolov5"), "custom", path=str(detector_file), source="local"
+            hub_repo, "custom", path=str(detector_file), source=hub_source
         )
         self.detector.conf = 0.20
         LOGGER.info("Loading OCR model: %s", ocr_file)
         self.ocr = torch.hub.load(
-            str(root / "yolov5"), "custom", path=str(ocr_file), source="local"
+            hub_repo, "custom", path=str(ocr_file), source=hub_source
         )
         self.ocr.conf = 0.40
 
@@ -332,6 +336,12 @@ class PlateRecognizer:
                             break
                     if plate:
                         break
+
+                # Thử đọc trực tiếp từ crop gốc (hiệu quả cao khi nhận diện từ màn hình điện thoại)
+                if not plate:
+                    candidate = normalize_plate(helper.read_plate(self.ocr, crop))
+                    if candidate and candidate != "UNKNOWN" and len(candidate) >= 4:
+                        plate = candidate
 
                 # Bỏ qua nếu không đọc được ký tự biển số hợp lệ (tránh báo ảo khi không có biển số)
                 if not plate or len(plate) < 4:

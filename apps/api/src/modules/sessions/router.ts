@@ -18,6 +18,7 @@ import { hardwareController } from "../../integrations/devices/hardware-controll
 import { calculateFeeVnd, type PricingSnapshot } from "./pricing.ts";
 import { assertValidTransition, sessionStatusSchema } from "./state-machine.ts";
 import { manualSessionProcedures } from "./manual-exit.ts";
+import { handleRfidScan } from "./rfid-service.ts";
 
 const vehicleTypeSchema = z.enum(["CAR", "MOTORBIKE", "TRUCK", "BUS", "OTHER"]);
 const notFound = () => new TRPCError({ code: "NOT_FOUND", message: "Không tìm thấy phiên đỗ xe" });
@@ -79,8 +80,23 @@ export const sessionsRouter = router({
                     .offset((input.page - 1) * 20),
                 ctx.db.select({ total: count() }).from(parkingSessions).where(where),
             ]);
-            const paymentRows = items.length ? await ctx.db.select({ sessionId: payments.sessionId, status: payments.status }).from(payments).where(sql`${payments.sessionId} IN (${sql.join(items.map(item => sql`${item.id}`), sql`, `)})`) : [];
-            return { items: items.map(item => ({ ...item, paymentStatus: paymentRows.some(payment => payment.sessionId === item.id && payment.status === "PAID") ? "PAID" as const : "UNPAID" as const })), total: Number(totals[0]?.total ?? 0) };
+            const paymentRows = items.length
+                ? await ctx.db
+                      .select({ sessionId: payments.sessionId, status: payments.status })
+                      .from(payments)
+                      .where(sql`${payments.sessionId} IN (${sql.join(items.map((item) => sql`${item.id}`), sql`, `)})`)
+                : [];
+            return {
+                items: items.map((item) => ({
+                    ...item,
+                    paymentStatus: paymentRows.some(
+                        (payment) => payment.sessionId === item.id && payment.status === "PAID",
+                    )
+                        ? ("PAID" as const)
+                        : ("UNPAID" as const),
+                })),
+                total: Number(totals[0]?.total ?? 0),
+            };
         }),
 
     get: protectedProcedure.input(z.object({ sessionId: z.string().uuid() })).query(async ({ ctx, input }) => {
@@ -224,6 +240,24 @@ export const sessionsRouter = router({
             }
         }),
 
+    rfidProcess: operatorProcedure
+        .input(
+            z.object({
+                uid: z.string().trim().min(1).max(64),
+                gateId: z.string().uuid(),
+                direction: z.enum(["ENTRY", "EXIT"]),
+            }),
+        )
+        .mutation(async ({ ctx, input }) => {
+            return await handleRfidScan({
+                uid: input.uid,
+                gateId: input.gateId,
+                direction: input.direction,
+                dbClient: ctx.db,
+                userId: ctx.user.id,
+            });
+        }),
+
     quote: protectedProcedure.input(z.object({ sessionId: z.string().uuid() })).query(async ({ ctx, input }) => {
         const [session] = await ctx.db
             .select()
@@ -338,8 +372,12 @@ export const sessionsRouter = router({
             if (!session) throw notFound();
             if (!["AWAITING_PAYMENT", "COMPLETED"].includes(session.status) || session.finalFeeVnd === null)
                 throw badRequest("Phiên đỗ xe chưa sẵn sàng thanh toán");
-            const [alreadyPaid] = await ctx.db.select({id:payments.id}).from(payments).where(and(eq(payments.sessionId,session.id),eq(payments.status,"PAID"))).limit(1);
-            if(alreadyPaid) return {paymentId:alreadyPaid.id};
+            const [alreadyPaid] = await ctx.db
+                .select({ id: payments.id })
+                .from(payments)
+                .where(and(eq(payments.sessionId, session.id), eq(payments.status, "PAID")))
+                .limit(1);
+            if (alreadyPaid) return { paymentId: alreadyPaid.id };
             if (input.amountVnd !== undefined && input.amountVnd !== session.finalFeeVnd)
                 throw badRequest("Số tiền thanh toán không khớp với phí do hệ thống tính");
             const result =
@@ -368,14 +406,40 @@ export const sessionsRouter = router({
                     .limit(1);
                 if (!locked || locked.status !== session.status || locked.finalFeeVnd !== session.finalFeeVnd)
                     throw new TRPCError({ code: "CONFLICT", message: "Phiên đỗ xe đã thay đổi, vui lòng thử lại" });
-                const [paid] = await tx.select({id:payments.id}).from(payments).where(and(eq(payments.sessionId,session.id),eq(payments.status,"PAID"))).limit(1);
-                if(paid) return {paymentId:paid.id};
-                const [pending] = await tx.select({id:payments.id}).from(payments).where(and(eq(payments.sessionId,session.id),eq(payments.status,"PENDING"))).limit(1);
-                const values = {amountVnd:locked.finalFeeVnd!,method:input.method,status:"PAID" as const,providerRef:result.providerRef,processedBy:ctx.user.id,processedAt:new Date()};
+                const [paid] = await tx
+                    .select({ id: payments.id })
+                    .from(payments)
+                    .where(and(eq(payments.sessionId, session.id), eq(payments.status, "PAID")))
+                    .limit(1);
+                if (paid) return { paymentId: paid.id };
+                const [pending] = await tx
+                    .select({ id: payments.id })
+                    .from(payments)
+                    .where(and(eq(payments.sessionId, session.id), eq(payments.status, "PENDING")))
+                    .limit(1);
+                const values = {
+                    amountVnd: locked.finalFeeVnd!,
+                    method: input.method,
+                    status: "PAID" as const,
+                    providerRef: result.providerRef,
+                    processedBy: ctx.user.id,
+                    processedAt: new Date(),
+                };
                 const [payment] = pending
-                    ? await tx.update(payments).set(values).where(eq(payments.id,pending.id)).returning({id:payments.id})
-                    : await tx.insert(payments).values({...values,sessionId:session.id,idempotencyKey}).returning({id:payments.id});
-                if(locked.status!=="COMPLETED") await tx.update(parkingSessions).set({status:"PAID",updatedAt:new Date()}).where(eq(parkingSessions.id,session.id));
+                    ? await tx
+                          .update(payments)
+                          .set(values)
+                          .where(eq(payments.id, pending.id))
+                          .returning({ id: payments.id })
+                    : await tx
+                          .insert(payments)
+                          .values({ ...values, sessionId: session.id, idempotencyKey })
+                          .returning({ id: payments.id });
+                if (locked.status !== "COMPLETED")
+                    await tx
+                        .update(parkingSessions)
+                        .set({ status: "PAID", updatedAt: new Date() })
+                        .where(eq(parkingSessions.id, session.id));
                 await tx.insert(auditLogs).values(auditValues(ctx.user, "SESSION_PAID", session.id));
                 return { paymentId: payment!.id };
             });

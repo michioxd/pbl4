@@ -4,10 +4,14 @@
     "type": "module",
     "scripts": {
         "dev": "bun run --watch src/index.ts",
+        "dev:node": "node --watch src/index.ts",
         "start": "bun run src/index.ts",
+        "start:node": "node src/index.ts",
         "db:generate": "drizzle-kit generate",
         "db:migrate": "bun run src/db/migrate.ts",
+        "db:migrate:node": "node src/db/migrate.ts",
         "db:seed": "bun run src/db/seed.ts",
+        "db:seed:node": "node src/db/seed.ts",
         "test": "bun test",
         "typecheck": "tsc --noEmit",
         "contracts": "tsc -p tsconfig.contracts.json",
@@ -20,12 +24,20 @@
         "postgres": "^3.4.5",
         "zod": "^3.25.28",
         "bcryptjs": "^3.0.2",
-        "uuid": "^11.1.0"
+        "uuid": "^11.1.0",
+        "mqtt": "^5.10.4",
+        "ws": "^8.18.3",
+        "express": "^5.1.0",
+        "express-ws": "^5.0.2",
+        "cors": "^2.8.5"
     },
     "devDependencies": {
         "@types/bcryptjs": "^2.4.6",
         "@types/bun": "latest",
         "@types/uuid": "^10.0.0",
+        "@types/ws": "^8.18.1",
+        "@types/express": "^5.0.3",
+        "@types/cors": "^2.8.17",
         "drizzle-kit": "^0.31.1",
         "prettier": "^3.9.10"
     },

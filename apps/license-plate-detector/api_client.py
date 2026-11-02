@@ -61,6 +61,9 @@ class ParkingApiClient:
         snapshot_url: Optional[str] = None,
     ) -> Optional[dict[str, Any]]:
         """Gửi sự kiện phát hiện biển số lên endpoint gates.ingest của backend."""
+        if not self.logged_in:
+            self.login()
+
         target_camera = camera_id or self.camera_id
         ingest_url = f"{self.base_url}/trpc/gates.ingest"
 

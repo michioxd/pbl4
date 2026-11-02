@@ -1,4 +1,4 @@
-import { useState } from "react";
+import { useEffect, useState } from "react";
 import { useMutation, useQuery } from "@tanstack/react-query";
 import {
     Alert,
@@ -24,7 +24,7 @@ import LockIcon from "@mui/icons-material/Lock";
 import CreditCardIcon from "@mui/icons-material/CreditCard";
 import TvIcon from "@mui/icons-material/Tv";
 import SensorsIcon from "@mui/icons-material/Sensors";
-import { api, refresh } from "../../services/api";
+import { api, queryClient, realtimeApi, refresh } from "../../services/api";
 import { DataTable, Page, QueryState, Status } from "../../shared/ui";
 import { dateTime, labels } from "../../shared/format";
 
@@ -79,7 +79,7 @@ function LcdScreenPreview({
                 {lines.map((line, i) => (
                     <Typography
                         key={i}
-                         sx={{
+                        sx={{
                             fontFamily: "'Courier New', Courier, monospace",
                             fontSize: "0.92rem",
                             fontWeight: 700,
@@ -134,6 +134,20 @@ export function DevicesPage({ canWrite }: { canWrite: boolean }) {
         refetchInterval: 3000,
     });
 
+    // Đồng bộ thời gian thực qua WebSocket tRPC (từ nhánh main)
+    useEffect(() => {
+        const subscription = realtimeApi.devices.onUpdate.subscribe(undefined, {
+            onData: (update) => {
+                void queryClient.invalidateQueries({ queryKey: ["devices"] });
+                void queryClient.invalidateQueries({ queryKey: ["devices-live-state"] });
+                if (activeDeviceId && update.deviceId === activeDeviceId) {
+                    void queryClient.invalidateQueries({ queryKey: ["device-history", activeDeviceId] });
+                }
+            },
+        });
+        return () => subscription.unsubscribe();
+    }, [activeDeviceId]);
+
     const sendCommand = useMutation({
         mutationFn: (input: { cmd: Command; payload?: Record<string, unknown> }) =>
             api.devices.command.mutate({
@@ -150,7 +164,7 @@ export function DevicesPage({ canWrite }: { canWrite: boolean }) {
 
     const handleSendCustomCommand = () => {
         if (!activeDeviceId) return;
-        const payload: Record<string, unknown> = { gate: targetGate };
+        const payload: Record<string, unknown> = { gate: targetGate, barrier: targetGate };
         if (command === "display.show_message") {
             payload.lcd = targetGate === "EXIT" ? 2 : 1;
             payload.line1 = lcdLine1;
@@ -199,7 +213,7 @@ export function DevicesPage({ canWrite }: { canWrite: boolean }) {
 
                                     <Alert severity="info" sx={{ py: 0.5 }}>
                                         <Typography variant="body2">
-                                            <strong>MQTT Broker IP (điền vào code Arduino):</strong>{" "}
+                                            <strong>MQTT Broker IP (điền vào code Arduino/PlatformIO):</strong>{" "}
                                             <code>{live.mqtt.lanIps.join(" hoặc ")}</code> — Port:{" "}
                                             <code>{live.mqtt.port}</code>
                                         </Typography>
@@ -233,7 +247,7 @@ export function DevicesPage({ canWrite }: { canWrite: boolean }) {
                                                             onClick={() =>
                                                                 sendCommand.mutate({
                                                                     cmd: "barrier.open",
-                                                                    payload: { gate: "ENTRY" },
+                                                                    payload: { gate: "ENTRY", barrier: "ENTRY" },
                                                                 })
                                                             }
                                                         >
@@ -247,7 +261,7 @@ export function DevicesPage({ canWrite }: { canWrite: boolean }) {
                                                             onClick={() =>
                                                                 sendCommand.mutate({
                                                                     cmd: "barrier.close",
-                                                                    payload: { gate: "ENTRY" },
+                                                                    payload: { gate: "ENTRY", barrier: "ENTRY" },
                                                                 })
                                                             }
                                                         >
@@ -285,7 +299,7 @@ export function DevicesPage({ canWrite }: { canWrite: boolean }) {
                                                             onClick={() =>
                                                                 sendCommand.mutate({
                                                                     cmd: "barrier.open",
-                                                                    payload: { gate: "EXIT" },
+                                                                    payload: { gate: "EXIT", barrier: "EXIT" },
                                                                 })
                                                             }
                                                         >
@@ -299,7 +313,7 @@ export function DevicesPage({ canWrite }: { canWrite: boolean }) {
                                                             onClick={() =>
                                                                 sendCommand.mutate({
                                                                     cmd: "barrier.close",
-                                                                    payload: { gate: "EXIT" },
+                                                                    payload: { gate: "EXIT", barrier: "EXIT" },
                                                                 })
                                                             }
                                                         >
@@ -480,8 +494,8 @@ export function DevicesPage({ canWrite }: { canWrite: boolean }) {
                 <DialogContent>
                     <Stack spacing={2} sx={{ pt: 1 }}>
                         <Alert severity="success">
-                            Chế độ điều khiển phần cứng thực qua giao thức MQTT (Port {live?.mqtt.port ?? 1883}). Mọi
-                            lệnh được truyền trực tiếp tới vi điều khiển ESP32.
+                            Chế độ điều khiển phần cứng qua giao thức MQTT (Port {live?.mqtt.port ?? 1883}). Mọi lệnh
+                            được truyền trực tiếp tới vi điều khiển ESP32.
                         </Alert>
                         <Typography variant="body2">
                             <strong>Tập lệnh hỗ trợ:</strong>{" "}
@@ -489,6 +503,39 @@ export function DevicesPage({ canWrite }: { canWrite: boolean }) {
                                 .map((c) => commands[c as Command] ?? c)
                                 .join(" • ")}
                         </Typography>
+                        {device?.reportedSlots && device.reportedSlots.length > 0 && (
+                            <>
+                                <Typography variant="subtitle2">Ô đỗ do thiết bị báo cáo</Typography>
+                                <DataTable
+                                    rows={device.reportedSlots}
+                                    columns={[
+                                        { label: "Ô đỗ", render: (slot) => slot.id },
+                                        { label: "Cảm biến", render: (slot) => slot.sensorId ?? "—" },
+                                        {
+                                            label: "Trạng thái",
+                                            render: (slot) => (
+                                                <Chip
+                                                    size="small"
+                                                    color={slot.occupied ? "warning" : "success"}
+                                                    label={
+                                                        slot.occupied === undefined
+                                                            ? "Chưa rõ"
+                                                            : slot.occupied
+                                                              ? "Đang đỗ"
+                                                              : "Trống"
+                                                    }
+                                                />
+                                            ),
+                                        },
+                                    ]}
+                                />
+                            </>
+                        )}
+                        {device?.metadata !== undefined && device?.metadata !== null && (
+                            <Typography variant="caption" component="pre" sx={{ m: 0, whiteSpace: "pre-wrap" }}>
+                                {JSON.stringify(device.metadata, null, 2)}
+                            </Typography>
+                        )}
                         {canWrite && (
                             <Stack spacing={1.5}>
                                 <Stack direction={{ xs: "column", sm: "row" }} sx={{ gap: 1 }}>
@@ -596,9 +643,9 @@ export function DevicesPage({ canWrite }: { canWrite: boolean }) {
                                             render: (e) =>
                                                 e.eventType === "TELEMETRY"
                                                     ? "Đồng bộ cảm biến (Telemetry)"
-                                                    : e.eventType === "RFID_READ"
+                                                    : e.eventType === "RFID_READ" || e.eventType === "rfid.read"
                                                       ? "Quẹt thẻ RFID RC522"
-                                                      : "Thực thi lệnh MQTT",
+                                                      : `Sự kiện (${e.eventType})`,
                                         },
                                         { label: "Thời gian", render: (e) => dateTime(e.recordedAt) },
                                         {

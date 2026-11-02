@@ -1,0 +1,22 @@
+listen = "127.0.0.1:8080"
+max_jpeg_bytes = 262144
+max_message_bytes = 262172
+max_fps = 10
+max_subscribers_per_camera = 16
+log_level = "info"
+frontend_origin = "http://localhost:5173"
+
+# Set distinct 16-256 printable AI tokens to enable the HTTP MJPEG feeds.
+[cameras.camera-entry]
+ingest_token = "REPLACE_WITH_RANDOM_CAMERA_TOKEN"
+ai_token = "REPLACE_WITH_RANDOM_AI_TOKEN"
+live_token = "REPLACE_WITH_RANDOM_LIVE_TOKEN"
+mode = "camera"
+device = "HD Webcam"
+
+[cameras.camera-exit]
+ingest_token = "REPLACE_WITH_RANDOM_CAMERA_TOKEN"
+ai_token = "REPLACE_WITH_RANDOM_AI_TOKEN"
+live_token = "REPLACE_WITH_RANDOM_LIVE_TOKEN"
+mode = "source_url"
+source_url = "http://192.168.137.233:81/stream"

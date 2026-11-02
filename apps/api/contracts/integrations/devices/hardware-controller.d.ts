@@ -23,6 +23,7 @@ declare class HardwareController {
     private lastTelemetrySavedAt;
     private initialized;
     init(): void;
+    private ensureDeviceReady;
     getLiveState(): {
         mqtt: {
             mode: "embedded-broker" | "external-broker" | "starting";

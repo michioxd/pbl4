@@ -11,20 +11,24 @@ from urllib.parse import parse_qs, urlparse
 import urllib.request
 
 # Tránh lỗi ghi cache ultralytics và matplotlib
-os.environ["YOLO_CONFIG_DIR"] = "/tmp/Ultralytics"
-os.environ["MPLCONFIGDIR"] = "/tmp/matplotlib"
+import tempfile
+_tmp_dir = os.path.join(tempfile.gettempdir(), "pbl4_cache")
+os.makedirs(_tmp_dir, exist_ok=True)
+os.environ["YOLO_CONFIG_DIR"] = _tmp_dir
+os.environ["MPLCONFIGDIR"] = _tmp_dir
 
 try:
     import cv2
     import numpy as np
     from recognizer import PlateRecognizer, normalize_stream_url
     HAS_AI = True
-except Exception:
+except Exception as e:
     cv2 = None
     np = None
     PlateRecognizer = None
     normalize_stream_url = lambda x: x
     HAS_AI = False
+    print(f"[ERROR] Không thể nạp OpenCV/Recognizer: {e}")
 
 try:
     from api_client import ParkingApiClient
@@ -38,6 +42,30 @@ logging.basicConfig(
 LOGGER = logging.getLogger("detector-server")
 
 recognizer: Any = None
+_recognizer_init_lock = threading.Lock()
+_recognizer_error: str | None = None
+
+def get_recognizer() -> Any:
+    """Nạp lazy và an toàn cho PlateRecognizer (YOLOv5 & OCR)."""
+    global recognizer, _recognizer_error
+    if recognizer is not None:
+        return recognizer
+    with _recognizer_init_lock:
+        if recognizer is not None:
+            return recognizer
+        try:
+            from recognizer import PlateRecognizer as PR
+            LOGGER.info("Đang nạp mô hình YOLOv5 & OCR nhận diện biển số...")
+            rec = PR()
+            recognizer = rec
+            _recognizer_error = None
+            LOGGER.info("✔ Mô hình YOLOv5 đã nạp thành công và sẵn sàng nhận diện thực tế!")
+            return recognizer
+        except Exception as err:
+            _recognizer_error = str(err)
+            LOGGER.error("Lỗi nạp mô hình PyTorch: %s", err)
+            return None
+
 api_client: Any = None
 current_camera_id = "40000000-0000-0000-0000-000000000001"
 stream_lock = threading.Lock()
@@ -113,15 +141,16 @@ class DetectorRequestHandler(BaseHTTPRequestHandler):
         query = parse_qs(parsed.query)
 
         if path in ("", "/health", "/status"):
+            rec = get_recognizer()
             self.send_response(200)
             self._send_cors_headers()
             self.send_header("Content-Type", "application/json; charset=utf-8")
             self.end_headers()
 
-            latest_plate = getattr(recognizer, "latest_plate", None) if recognizer else None
-            latest_conf = getattr(recognizer, "latest_confidence", 0.0) if recognizer else 0.0
-            latest_bbox = getattr(recognizer, "latest_bbox", None) if recognizer else None
-            latest_ts = getattr(recognizer, "latest_detection_ts", 0.0) if recognizer else 0.0
+            latest_plate = getattr(rec, "latest_plate", None) if rec else None
+            latest_conf = getattr(rec, "latest_confidence", 0.0) if rec else 0.0
+            latest_bbox = getattr(rec, "latest_bbox", None) if rec else None
+            latest_ts = getattr(rec, "latest_detection_ts", 0.0) if rec else 0.0
             is_fresh = (time.time() - latest_ts) < 6.0 if latest_ts else False
 
             last_detections = []
@@ -134,14 +163,15 @@ class DetectorRequestHandler(BaseHTTPRequestHandler):
                 })
 
             res = {
-                "status": "online",
-                "ai_engine": "yolov5" if (recognizer is not None) else "offline",
-                "stream_url": getattr(recognizer, "_stream_url", "") if recognizer else "",
+                "status": "online" if rec is not None else "degraded",
+                "ai_engine": "yolov5" if rec is not None else "offline",
+                "ai_error": _recognizer_error,
+                "stream_url": getattr(rec, "_stream_url", "") if rec else "",
                 "stream_active": bool(
-                    recognizer and getattr(recognizer, "_thread", None) and recognizer._thread.is_alive()
+                    rec and getattr(rec, "_thread", None) and rec._thread.is_alive()
                 ),
-                "stream_connected": bool(getattr(recognizer, "stream_connected", False)) if recognizer else False,
-                "stream_error": getattr(recognizer, "stream_error", None) if recognizer else None,
+                "stream_connected": bool(getattr(rec, "stream_connected", False)) if rec else False,
+                "stream_error": getattr(rec, "stream_error", None) if rec else None,
                 "latest_plate": latest_plate if is_fresh else None,
                 "latest_confidence": latest_conf if is_fresh else 0.0,
                 "latest_bbox": latest_bbox if is_fresh else None,
@@ -272,29 +302,31 @@ class DetectorRequestHandler(BaseHTTPRequestHandler):
                     nparr = np.frombuffer(body, np.uint8)
                     frame = cv2.imdecode(nparr, cv2.IMREAD_COLOR)
 
+                rec = get_recognizer()
+
                 # Dự phòng 1: Lấy frame mới nhất đã cache từ stream_proxy hoặc background recognizer
-                if frame is None and recognizer is not None:
-                    frame = recognizer.get_latest_raw_frame()
+                if frame is None and rec is not None:
+                    frame = rec.get_latest_raw_frame()
 
                 # Dự phòng 2: Lấy trực tiếp 1 frame từ ESP32-CAM (/capture hoặc stream_url)
                 if frame is None and stream_url:
                     frame = fetch_single_esp32_frame(stream_url)
 
                 results = []
-                if recognizer and frame is not None:
-                    raw_results = recognizer.detect_plates(frame)
+                if rec and frame is not None:
+                    raw_results = rec.detect_plates(frame)
                     for item in raw_results:
                         results.append({
                             "plate": item["plate"],
                             "confidence": item["confidence"],
-                            "bbox": item["bbox"],
+                            "bbox": list(item["bbox"]),
                             "normalized_bbox": item["normalized_bbox"],
                         })
-                        with recognizer._lock:
-                            recognizer.latest_plate = item["plate"]
-                            recognizer.latest_confidence = item["confidence"]
-                            recognizer.latest_bbox = item["normalized_bbox"]
-                            recognizer.latest_detection_ts = time.time()
+                        with rec._lock:
+                            rec.latest_plate = item["plate"]
+                            rec.latest_confidence = item["confidence"]
+                            rec.latest_bbox = item["normalized_bbox"]
+                            rec.latest_detection_ts = time.time()
 
                 if results:
                     for item in results:
@@ -319,6 +351,8 @@ class DetectorRequestHandler(BaseHTTPRequestHandler):
                         {
                             "success": True,
                             "has_frame": frame is not None,
+                            "ai_ready": rec is not None,
+                            "error": _recognizer_error if rec is None else None,
                             "plates": results,
                         },
                         ensure_ascii=False,
@@ -372,16 +406,9 @@ class DetectorRequestHandler(BaseHTTPRequestHandler):
 def run_server(port: int = 8000, stream: str = ""):
     global recognizer, api_client
 
-    if HAS_AI and PlateRecognizer:
-        try:
-            LOGGER.info("Đang nạp mô hình YOLOv5 & OCR nhận diện biển số...")
-            recognizer = PlateRecognizer()
-            LOGGER.info("✔ Mô hình YOLOv5 đã nạp thành công và sẵn sàng nhận diện thực tế!")
-        except Exception as e:
-            LOGGER.error("Lỗi nạp mô hình PyTorch: %s", e)
-            recognizer = None
-    else:
-        LOGGER.error("Lỗi: Không tìm thấy thư viện OpenCV/PyTorch trong môi trường Python!")
+    rec = get_recognizer()
+    if rec is None:
+        LOGGER.warning("Chưa nạp được mô hình AI lúc khởi động: %s (sẽ tự động thử lại khi có yêu cầu quét)", _recognizer_error)
 
     if ParkingApiClient:
         try:

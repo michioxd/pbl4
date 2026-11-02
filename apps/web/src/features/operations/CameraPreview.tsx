@@ -2,7 +2,13 @@ import { forwardRef, useEffect, useImperativeHandle, useRef, useState } from "re
 import { Alert, Box, Button, Stack, Typography } from "@mui/material";
 import { projectBoundingBox, readBoundingBox } from "./cameraOverlay";
 
-type Detection = { cameraId: string | null; capturedAt: string; plateNumber: string | null; boundingBox?: unknown };
+type Detection = {
+    cameraId: string | null;
+    capturedAt: string;
+    plateNumber: string | null;
+    confidence?: string | number | null;
+    boundingBox?: unknown;
+};
 
 export interface LivePlateDetection {
     plate: string;
@@ -14,24 +20,42 @@ export interface CameraPreviewHandle {
     captureSnapshot: () => string | null;
 }
 
+const MAGIC = 0x4a505231; // "JPR1"
+const HEADER_LEN = 32;
+
+function parseJpr1Jpeg(data: ArrayBuffer): Blob | null {
+    if (data.byteLength <= HEADER_LEN) return null;
+    const view = new DataView(data);
+    if (view.getUint32(0, false) !== MAGIC || view.getUint8(4) !== 1) return null;
+    const payloadLen = view.getUint32(28, false);
+    if (HEADER_LEN + payloadLen > data.byteLength) return null;
+    return new Blob([new Uint8Array(data, HEADER_LEN, payloadLen)], { type: "image/jpeg" });
+}
+
 export const CameraPreview = forwardRef<
     CameraPreviewHandle,
     {
         cameraId: string;
+        streamUrl?: string | null;
         stream?: MediaStream | null;
         mjpegUrl?: string | null;
         detections: Detection[];
         liveDetection?: LivePlateDetection | null;
         message: string;
     }
->(function CameraPreview({ cameraId, stream = null, mjpegUrl = null, detections, liveDetection = null, message }, ref) {
+>(function CameraPreview(
+    { cameraId, streamUrl = null, stream = null, mjpegUrl = null, detections, liveDetection = null, message },
+    ref,
+) {
     const videoRef = useRef<HTMLVideoElement>(null);
     const imgRef = useRef<HTMLImageElement>(null);
     const canvasRef = useRef<HTMLCanvasElement>(null);
     const containerRef = useRef<HTMLDivElement>(null);
+    const latestBitmapRef = useRef<ImageBitmap | null>(null);
     const [playbackError, setPlaybackError] = useState(false);
+    const [hasFrame, setHasFrame] = useState(false);
+    const [retryNonce, setRetryNonce] = useState(0);
     const [useProxyFallback, setUseProxyFallback] = useState(false);
-    const [retryTick, setRetryTick] = useState(0);
     const detectionsRef = useRef(detections);
     const liveDetectionRef = useRef(liveDetection);
 
@@ -43,11 +67,23 @@ export const CameraPreview = forwardRef<
         liveDetectionRef.current = liveDetection;
     }, [liveDetection]);
 
-    // Cho phép chụp frame từ cả Webcam (<video>) và ESP32-CAM (<img>)
+    // Cho phép chụp frame từ cả Rust Camera Relay (WebSocket ImageBitmap), Webcam (<video>), và ESP32-CAM (<img>)
     useImperativeHandle(ref, () => ({
         captureSnapshot: () => {
+            const bitmap = latestBitmapRef.current;
+            if (bitmap && bitmap.width > 0 && bitmap.height > 0) {
+                const offscreen = document.createElement("canvas");
+                offscreen.width = bitmap.width;
+                offscreen.height = bitmap.height;
+                const ctx = offscreen.getContext("2d");
+                if (ctx) {
+                    ctx.drawImage(bitmap, 0, 0, offscreen.width, offscreen.height);
+                    return offscreen.toDataURL("image/jpeg", 0.85);
+                }
+            }
+
             const video = videoRef.current;
-            if (video && stream && video.videoWidth > 0) {
+            if (video && video.videoWidth > 0 && video.videoHeight > 0) {
                 const offscreen = document.createElement("canvas");
                 offscreen.width = video.videoWidth;
                 offscreen.height = video.videoHeight;
@@ -59,7 +95,7 @@ export const CameraPreview = forwardRef<
             }
 
             const img = imgRef.current;
-            if (img && mjpegUrl && img.naturalWidth > 0 && img.naturalHeight > 0) {
+            if (img && img.naturalWidth > 0 && img.naturalHeight > 0) {
                 try {
                     const offscreen = document.createElement("canvas");
                     offscreen.width = img.naturalWidth;
@@ -70,11 +106,20 @@ export const CameraPreview = forwardRef<
                         return offscreen.toDataURL("image/jpeg", 0.85);
                     }
                 } catch {
-                    // Nếu ESP32-CAM trực tiếp thiếu CORS header khiến canvas bị chặn, tự động chuyển qua stream_proxy
                     setUseProxyFallback(true);
-                    return null;
                 }
             }
+
+            // Fallback chụp từ canvas overlay nếu có nội dung
+            const canvas = canvasRef.current;
+            if (canvas && canvas.width > 0 && canvas.height > 0) {
+                try {
+                    return canvas.toDataURL("image/jpeg", 0.85);
+                } catch {
+                    // ignore
+                }
+            }
+
             return null;
         },
     }));
@@ -82,7 +127,12 @@ export const CameraPreview = forwardRef<
     useEffect(() => {
         setPlaybackError(false);
         setUseProxyFallback(false);
-    }, [mjpegUrl, stream]);
+        if (!streamUrl) {
+            setHasFrame(false);
+            latestBitmapRef.current?.close();
+            latestBitmapRef.current = null;
+        }
+    }, [streamUrl, mjpegUrl, stream]);
 
     useEffect(() => {
         const video = videoRef.current;
@@ -95,6 +145,12 @@ export const CameraPreview = forwardRef<
         }
 
         let animation = 0;
+        let socket: WebSocket | null = null;
+        let reconnectTimer = 0;
+        let stopped = false;
+        let decoding = false;
+        let pendingFrame: ArrayBuffer | null = null;
+
         const resize = new ResizeObserver(() => {
             const ratio = window.devicePixelRatio || 1;
             canvas.width = Math.round(container.clientWidth * ratio);
@@ -102,25 +158,92 @@ export const CameraPreview = forwardRef<
         });
         resize.observe(container);
 
+        const decodeNext = async () => {
+            if (decoding || !pendingFrame || stopped) return;
+            decoding = true;
+            const frame = pendingFrame;
+            pendingFrame = null;
+            try {
+                const jpeg = parseJpr1Jpeg(frame);
+                if (!jpeg) return;
+                const bitmap = await createImageBitmap(jpeg);
+                if (stopped) {
+                    bitmap.close();
+                    return;
+                }
+                latestBitmapRef.current?.close();
+                latestBitmapRef.current = bitmap;
+                setHasFrame(true);
+                setPlaybackError(false);
+            } catch {
+                // Bỏ qua frame hỏng đơn lẻ và tiếp tục luồng
+            } finally {
+                decoding = false;
+                if (pendingFrame && !stopped) void decodeNext();
+            }
+        };
+
+        const connectRelay = () => {
+            if (stopped || !streamUrl) return;
+            try {
+                socket = new WebSocket(streamUrl);
+            } catch {
+                setPlaybackError(true);
+                return;
+            }
+            socket.binaryType = "arraybuffer";
+            socket.onopen = () => setPlaybackError(false);
+            socket.onmessage = (event) => {
+                if (!(event.data instanceof ArrayBuffer)) return;
+                pendingFrame = event.data;
+                void decodeNext();
+            };
+            socket.onerror = () => {
+                if (!stopped) setPlaybackError(true);
+            };
+            socket.onclose = () => {
+                if (stopped) return;
+                setPlaybackError(true);
+                reconnectTimer = window.setTimeout(connectRelay, 1500);
+            };
+        };
+
         const context = canvas.getContext("2d");
         const draw = () => {
             if (context) {
                 const ratio = window.devicePixelRatio || 1;
+                const cw = container.clientWidth;
+                const ch = container.clientHeight;
                 context.setTransform(1, 0, 0, 1, 0, 0);
                 context.clearRect(0, 0, canvas.width, canvas.height);
                 context.setTransform(ratio, 0, 0, ratio, 0, 0);
 
+                const bitmap = latestBitmapRef.current;
                 const img = imgRef.current;
-                const hasActiveVideo = stream?.active && video && !video.paused && video.readyState >= 2;
+                const hasRelayBitmap = !!streamUrl && !!bitmap;
+                const hasActiveVideo = !!stream?.active && !!video && !video.paused && video.readyState >= 2;
                 const hasActiveImage = !!mjpegUrl;
 
-                if (hasActiveVideo || hasActiveImage) {
-                    const contentWidth = hasActiveVideo
-                        ? video?.videoWidth || 640
-                        : img?.naturalWidth || 640;
-                    const contentHeight = hasActiveVideo
-                        ? video?.videoHeight || 480
-                        : img?.naturalHeight || 480;
+                if (hasRelayBitmap && bitmap && cw > 0 && ch > 0) {
+                    const scale = Math.min(cw / bitmap.width, ch / bitmap.height);
+                    const drawW = bitmap.width * scale;
+                    const drawH = bitmap.height * scale;
+                    const offsetX = (cw - drawW) / 2;
+                    const offsetY = (ch - drawH) / 2;
+                    context.drawImage(bitmap, offsetX, offsetY, drawW, drawH);
+                }
+
+                if (hasRelayBitmap || hasActiveVideo || hasActiveImage) {
+                    const contentWidth = hasRelayBitmap
+                        ? bitmap!.width
+                        : hasActiveVideo
+                          ? video?.videoWidth || 640
+                          : img?.naturalWidth || 640;
+                    const contentHeight = hasRelayBitmap
+                        ? bitmap!.height
+                        : hasActiveVideo
+                          ? video?.videoHeight || 480
+                          : img?.naturalHeight || 480;
 
                     // 1. Ưu tiên khung nhận diện trực tiếp từ AI (liveDetection)
                     const live = liveDetectionRef.current;
@@ -129,7 +252,8 @@ export const CameraPreview = forwardRef<
 
                     if (live && live.normalized_bbox) {
                         targetBox = live.normalized_bbox;
-                        plateText = live.plate;
+                        const pct = Number.isFinite(live.confidence) ? ` (${Math.round(live.confidence * 100)}%)` : "";
+                        plateText = `${live.plate}${pct}`;
                     } else {
                         // 2. Dự phòng lấy từ sự kiện backend gần nhất (< 6s)
                         const latest = detectionsRef.current
@@ -143,7 +267,10 @@ export const CameraPreview = forwardRef<
 
                         if (latest) {
                             targetBox = readBoundingBox(latest.boundingBox);
-                            plateText = latest.plateNumber ?? "Biển số xe";
+                            const rawPlate = latest.plateNumber ?? "Biển số xe";
+                            const confNum = latest.confidence != null ? Number(latest.confidence) : NaN;
+                            const pct = Number.isFinite(confNum) ? ` (${Math.round(confNum * 100)}%)` : "";
+                            plateText = `${rawPlate}${pct}`;
                         }
                     }
 
@@ -155,26 +282,16 @@ export const CameraPreview = forwardRef<
                             height: targetBox.height,
                             coordinateSpace: "normalized" as const,
                         };
-                        const rect = projectBoundingBox(
-                            boxToProject,
-                            contentWidth,
-                            contentHeight,
-                            container.clientWidth,
-                            container.clientHeight,
-                        );
+                        const rect = projectBoundingBox(boxToProject, contentWidth, contentHeight, cw, ch);
 
                         if (rect) {
-                            // Viền hộp màu vàng nổi bật
                             context.strokeStyle = "#ffd600";
                             context.lineWidth = 3;
                             context.strokeRect(rect.x, rect.y, rect.width, rect.height);
 
-                            // Nhãn biển số phía trên hoặc phía dưới khung
                             context.font = 'bold 15px "Google Sans", sans-serif';
                             const labelY =
-                                rect.y >= 30
-                                    ? rect.y - 28
-                                    : Math.min(container.clientHeight - 28, rect.y + rect.height + 4);
+                                rect.y >= 30 ? rect.y - 28 : Math.min(ch - 28, rect.y + rect.height + 4);
                             const textWidth = context.measureText(plateText).width;
 
                             context.fillStyle = "rgba(0, 0, 0, 0.85)";
@@ -188,18 +305,28 @@ export const CameraPreview = forwardRef<
             animation = requestAnimationFrame(draw);
         };
 
-        if (stream && video) {
+        if (streamUrl) {
+            setHasFrame(false);
+            setPlaybackError(false);
+            connectRelay();
+        } else if (stream && video) {
             void video.play().catch(() => setPlaybackError(true));
         }
+
         animation = requestAnimationFrame(draw);
 
         return () => {
+            stopped = true;
+            window.clearTimeout(reconnectTimer);
+            socket?.close();
             cancelAnimationFrame(animation);
             resize.disconnect();
             if (video) video.srcObject = null;
+            latestBitmapRef.current?.close();
+            latestBitmapRef.current = null;
             context?.clearRect(0, 0, canvas.width, canvas.height);
         };
-    }, [cameraId, stream, mjpegUrl]);
+    }, [cameraId, streamUrl, stream, mjpegUrl, retryNonce]);
 
     const baseMjpegSrc =
         mjpegUrl && useProxyFallback && !mjpegUrl.startsWith("/detector")
@@ -207,9 +334,12 @@ export const CameraPreview = forwardRef<
             : mjpegUrl;
 
     const effectiveMjpegSrc =
-        baseMjpegSrc && retryTick > 0
-            ? `${baseMjpegSrc}${baseMjpegSrc.includes("?") ? "&" : "?"}t=${retryTick}`
+        baseMjpegSrc && retryNonce > 0
+            ? `${baseMjpegSrc}${baseMjpegSrc.includes("?") ? "&" : "?"}t=${retryNonce}`
             : baseMjpegSrc;
+
+    const isIdle = !streamUrl && !stream && !mjpegUrl;
+    const isRelayConnecting = !!streamUrl && !hasFrame;
 
     return (
         <Stack spacing={1}>
@@ -224,7 +354,7 @@ export const CameraPreview = forwardRef<
                     boxShadow: 1,
                 }}
             >
-                {effectiveMjpegSrc ? (
+                {!streamUrl && effectiveMjpegSrc ? (
                     <Box
                         component="img"
                         ref={imgRef}
@@ -233,7 +363,6 @@ export const CameraPreview = forwardRef<
                         alt="Luồng video ESP32-CAM"
                         onError={() => {
                             if (!useProxyFallback && mjpegUrl && !mjpegUrl.startsWith("/detector")) {
-                                // Tự động chuyển sang proxy có CORS nếu kết nối trực tiếp thiếu CORS header
                                 setUseProxyFallback(true);
                             } else {
                                 setPlaybackError(true);
@@ -242,7 +371,7 @@ export const CameraPreview = forwardRef<
                         onLoad={() => setPlaybackError(false)}
                         sx={{ display: "block", width: "100%", height: "100%", objectFit: "contain" }}
                     />
-                ) : (
+                ) : !streamUrl ? (
                     <Box
                         component="video"
                         ref={videoRef}
@@ -255,16 +384,17 @@ export const CameraPreview = forwardRef<
                         onError={() => setPlaybackError(true)}
                         sx={{ display: "block", width: "100%", height: "100%", objectFit: "contain" }}
                     />
-                )}
+                ) : null}
 
                 <Box
                     component="canvas"
                     ref={canvasRef}
-                    aria-hidden="true"
+                    aria-label={streamUrl ? "Video giám sát cổng" : undefined}
+                    aria-hidden={streamUrl ? undefined : "true"}
                     sx={{ position: "absolute", inset: 0, width: "100%", height: "100%", pointerEvents: "none" }}
                 />
 
-                {!stream && !mjpegUrl && (
+                {(isIdle || isRelayConnecting) && (
                     <Box
                         sx={{
                             position: "absolute",
@@ -276,7 +406,9 @@ export const CameraPreview = forwardRef<
                             bgcolor: "rgba(0,0,0,0.6)",
                         }}
                     >
-                        <Typography sx={{ textAlign: "center" }}>{message}</Typography>
+                        <Typography sx={{ textAlign: "center" }}>
+                            {isRelayConnecting ? "Đang chờ khung hình từ Rust Camera Relay…" : message}
+                        </Typography>
                     </Box>
                 )}
             </Box>
@@ -291,15 +423,15 @@ export const CameraPreview = forwardRef<
                             onClick={() => {
                                 setPlaybackError(false);
                                 setUseProxyFallback(false);
-                                setRetryTick((t) => t + 1);
-                                if (videoRef.current) void videoRef.current.play();
+                                setRetryNonce((value) => value + 1);
+                                if (videoRef.current && stream) void videoRef.current.play();
                             }}
                         >
                             Thử lại
                         </Button>
                     }
                 >
-                    Không thể kết nối luồng video. Vui lòng kiểm tra webcam hoặc địa chỉ stream ESP32-CAM.
+                    Không thể kết nối luồng video. Vui lòng kiểm tra cấu hình camera, Rust Camera Relay hoặc ESP32-CAM.
                 </Alert>
             )}
         </Stack>

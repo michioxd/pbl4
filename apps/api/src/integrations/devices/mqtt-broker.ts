@@ -11,6 +11,8 @@ interface ConnectedClient {
     connectedAt: Date;
     lastSeenAt: Date;
     remoteAddress: string;
+    cleanDisconnect?: boolean;
+    will?: { topic: string; payload: Buffer; retain: boolean };
 }
 
 function encodeRemainingLength(length: number): number[] {
@@ -40,14 +42,15 @@ function decodeRemainingLength(buffer: Buffer, offset: number): { value: number;
     return { value, bytesUsed };
 }
 
-function buildPublishPacket(topic: string, payload: string | Buffer): Buffer {
+function buildPublishPacket(topic: string, payload: string | Buffer, retain = false): Buffer {
     const topicBuf = Buffer.from(topic, "utf8");
     const payloadBuf = typeof payload === "string" ? Buffer.from(payload, "utf8") : payload;
     const varHeader = Buffer.alloc(2 + topicBuf.length);
     varHeader.writeUInt16BE(topicBuf.length, 0);
     topicBuf.copy(varHeader, 2);
     const remLen = varHeader.length + payloadBuf.length;
-    const header = Buffer.from([0x30, ...encodeRemainingLength(remLen)]);
+    const flags = retain ? 0x31 : 0x30;
+    const header = Buffer.from([flags, ...encodeRemainingLength(remLen)]);
     return Buffer.concat([header, varHeader, payloadBuf]);
 }
 
@@ -68,6 +71,7 @@ export class MqttBrokerService {
     private server: net.Server | null = null;
     private externalClient: net.Socket | null = null;
     private clients = new Map<net.Socket, ConnectedClient>();
+    private retained = new Map<string, Buffer>();
     private handlers: MqttMessageHandler[] = [];
     private started = false;
     private mode: "embedded-broker" | "external-broker" | "starting" = "starting";
@@ -93,13 +97,24 @@ export class MqttBrokerService {
         };
     }
 
+    public hasSubscriberForTopic(topic: string): boolean {
+        for (const client of this.clients.values()) {
+            if (client.socket.destroyed) continue;
+            for (const sub of client.subscriptions) {
+                if (topicMatches(sub, topic)) return true;
+            }
+        }
+        return false;
+    }
+
     public isDeviceConnected(serialOrId?: string): boolean {
         if (this.mode === "external-broker" && this.externalClient && !this.externalClient.destroyed) {
             return true;
         }
         if (!serialOrId) return this.clients.size > 0;
         for (const client of this.clients.values()) {
-            if (client.id.includes(serialOrId) || client.id.startsWith("ESP32")) return true;
+            if (client.id.includes(serialOrId) || client.id.startsWith("ESP32") || client.id.startsWith("pbl4-fake"))
+                return true;
         }
         return this.clients.size > 0;
     }
@@ -148,8 +163,7 @@ export class MqttBrokerService {
         this.mode = "external-broker";
         const sock = net.createConnection({ host: "127.0.0.1", port: config.mqttPort }, () => {
             this.externalClient = sock;
-            // Send CONNECT packet
-            const clientId = `pbl4-api-${Math.random().toString(16).slice(2, 8)}`;
+            const clientId = `pbl4-hc-${Math.random().toString(16).slice(2, 8)}`;
             const idBuf = Buffer.from(clientId, "utf8");
             const varHeader = Buffer.from([0x00, 0x04, 0x4d, 0x51, 0x54, 0x54, 0x04, 0x02, 0x00, 0x3c]);
             const payload = Buffer.alloc(2 + idBuf.length);
@@ -158,11 +172,10 @@ export class MqttBrokerService {
             const remLen = varHeader.length + payload.length;
             sock.write(Buffer.concat([Buffer.from([0x10, ...encodeRemainingLength(remLen)]), varHeader, payload]));
 
-            // Subscribe to parking/#
             const topic = "parking/#";
             const tBuf = Buffer.from(topic, "utf8");
             const subPayload = Buffer.alloc(2 + 2 + tBuf.length + 1);
-            subPayload.writeUInt16BE(1, 0); // packet id 1
+            subPayload.writeUInt16BE(1, 0);
             subPayload.writeUInt16BE(tBuf.length, 2);
             tBuf.copy(subPayload, 4);
             subPayload[4 + tBuf.length] = 0x00;
@@ -196,7 +209,6 @@ export class MqttBrokerService {
             }
         });
 
-        // Ping every 30s
         const pingTimer = setInterval(() => {
             if (!sock.destroyed) sock.write(Buffer.from([0xc0, 0x00]));
         }, 30_000);
@@ -248,6 +260,21 @@ export class MqttBrokerService {
 
         socket.on("close", () => {
             this.clients.delete(socket);
+            if (!client.cleanDisconnect && client.will) {
+                const { topic, payload, retain } = client.will;
+                if (retain) this.retained.set(topic, payload);
+                const outPacket = buildPublishPacket(topic, payload, retain);
+                for (const other of this.clients.values()) {
+                    if (other.socket.destroyed) continue;
+                    for (const sub of other.subscriptions) {
+                        if (topicMatches(sub, topic)) {
+                            other.socket.write(outPacket);
+                            break;
+                        }
+                    }
+                }
+                this.dispatchToServerHandlers(topic, payload.toString("utf8"), client.id);
+            }
             console.log(`[MQTT] Thiết bị ngắt kết nối: ${client.id} (${client.remoteAddress})`);
         });
 
@@ -266,14 +293,41 @@ export class MqttBrokerService {
                 // CONNECT
                 const protoLen = packet.readUInt16BE(idx);
                 idx += 2 + protoLen;
-                idx += 1; // protocol level
-                idx += 1; // connect flags
+                const protocolLevel = packet[idx] ?? 4;
+                idx += 1;
+                const connectFlags = packet[idx] ?? 0;
+                idx += 1;
                 idx += 2; // keep alive
+                if (protocolLevel === 5 && idx < packet.length) {
+                    const propLen = decodeRemainingLength(packet, idx);
+                    if (propLen) idx += propLen.bytesUsed + propLen.value;
+                }
                 if (idx + 2 <= packet.length) {
                     const clientIdLen = packet.readUInt16BE(idx);
                     idx += 2;
                     if (clientIdLen > 0 && idx + clientIdLen <= packet.length) {
                         client.id = packet.subarray(idx, idx + clientIdLen).toString("utf8");
+                    }
+                    idx += clientIdLen;
+                }
+                const willFlag = (connectFlags & 0x04) !== 0;
+                const willRetain = (connectFlags & 0x20) !== 0;
+                if (willFlag && idx + 2 <= packet.length) {
+                    if (protocolLevel === 5) {
+                        const willPropLen = decodeRemainingLength(packet, idx);
+                        if (willPropLen) idx += willPropLen.bytesUsed + willPropLen.value;
+                    }
+                    if (idx + 2 <= packet.length) {
+                        const willTopicLen = packet.readUInt16BE(idx);
+                        idx += 2;
+                        const willTopic = packet.subarray(idx, idx + willTopicLen).toString("utf8");
+                        idx += willTopicLen;
+                        if (idx + 2 <= packet.length) {
+                            const willPayloadLen = packet.readUInt16BE(idx);
+                            idx += 2;
+                            const willPayload = Buffer.from(packet.subarray(idx, idx + willPayloadLen));
+                            client.will = { topic: willTopic, payload: willPayload, retain: willRetain };
+                        }
                     }
                 }
                 // Reply CONNACK
@@ -289,6 +343,7 @@ export class MqttBrokerService {
             case 3: {
                 // PUBLISH
                 const qos = (headerByte >> 1) & 0x03;
+                const retain = (headerByte & 0x01) !== 0;
                 const topicLen = packet.readUInt16BE(idx);
                 idx += 2;
                 const topic = packet.subarray(idx, idx + topicLen).toString("utf8");
@@ -300,8 +355,13 @@ export class MqttBrokerService {
                     pktIdLSB = packet[idx + 1]!;
                     idx += 2;
                 }
-                const payloadBuf = packet.subarray(idx);
+                const payloadBuf = Buffer.from(packet.subarray(idx));
                 const payloadStr = payloadBuf.toString("utf8");
+
+                if (retain) {
+                    if (payloadBuf.length === 0) this.retained.delete(topic);
+                    else this.retained.set(topic, payloadBuf);
+                }
 
                 if (qos === 1) {
                     // Reply PUBACK
@@ -309,7 +369,7 @@ export class MqttBrokerService {
                 }
 
                 // Route to other subscribed MQTT clients
-                const outPacket = buildPublishPacket(topic, payloadBuf);
+                const outPacket = buildPublishPacket(topic, payloadBuf, false);
                 for (const other of this.clients.values()) {
                     if (other.socket.destroyed) continue;
                     for (const sub of other.subscriptions) {
@@ -324,26 +384,45 @@ export class MqttBrokerService {
                 this.dispatchToServerHandlers(topic, payloadStr, client.id);
                 break;
             }
+            case 4: {
+                // PUBACK (ignore)
+                break;
+            }
             case 8: {
                 // SUBSCRIBE
                 const pktIdMSB = packet[idx]!;
                 const pktIdLSB = packet[idx + 1]!;
                 idx += 2;
                 const returnCodes: number[] = [];
+                const newlySubscribed: string[] = [];
                 while (idx + 2 <= packet.length) {
                     const filterLen = packet.readUInt16BE(idx);
                     idx += 2;
                     const filter = packet.subarray(idx, idx + filterLen).toString("utf8");
                     idx += filterLen;
-                    const _qos = packet[idx] ?? 0;
+                    const requestedQos = (packet[idx] ?? 0) & 0x03;
                     idx += 1;
                     client.subscriptions.add(filter);
-                    returnCodes.push(0x00);
+                    newlySubscribed.push(filter);
+                    returnCodes.push(Math.min(requestedQos, 1));
                     console.log(`[MQTT] ${client.id} đăng ký nhận: ${filter}`);
                 }
                 const remLen = 2 + returnCodes.length;
-                const suback = Buffer.from([0x90, ...encodeRemainingLength(remLen), pktIdMSB, pktIdLSB, ...returnCodes]);
+                const suback = Buffer.from([
+                    0x90,
+                    ...encodeRemainingLength(remLen),
+                    pktIdMSB,
+                    pktIdLSB,
+                    ...returnCodes,
+                ]);
                 client.socket.write(suback);
+
+                // Deliver matching retained messages
+                for (const [retainedTopic, retainedPayload] of this.retained.entries()) {
+                    if (newlySubscribed.some((filter) => topicMatches(filter, retainedTopic))) {
+                        client.socket.write(buildPublishPacket(retainedTopic, retainedPayload, true));
+                    }
+                }
                 break;
             }
             case 10: {
@@ -360,6 +439,7 @@ export class MqttBrokerService {
             }
             case 14: {
                 // DISCONNECT
+                client.cleanDisconnect = true;
                 client.socket.end();
                 this.clients.delete(client.socket);
                 break;
