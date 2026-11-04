@@ -1,5 +1,5 @@
 import { useEffect, useRef, useState } from "react";
-import { useQuery } from "@tanstack/react-query";
+import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
 import {
     Alert,
     Box,
@@ -22,13 +22,37 @@ import {
     LockOpen as LockOpenIcon,
     Lock as LockIcon,
     Sync as SyncIcon,
+    Dns as RelayIcon,
+    CreditCard as CreditCardIcon,
+    Tv as TvIcon,
 } from "@mui/icons-material";
-import { api, refresh } from "../../services/api";
+import { api, realtimeApi, refresh } from "../../services/api";
 import { Panel, Status } from "../../shared/ui";
 import { dateTime } from "../../shared/format";
 import { CameraPreview, type CameraPreviewHandle, type LivePlateDetection } from "./CameraPreview";
+import { readBoundingBox } from "./cameraOverlay";
 
 type Gate = { id: string; name: string; type: "ENTRY" | "EXIT" | "BOTH"; status: string; isActive: boolean };
+type PreviewDetection = {
+    cameraId: string | null;
+    capturedAt: string;
+    plateNumber: string | null;
+    confidence?: string | number | null;
+    boundingBox?: unknown;
+};
+type RfidStatusEvent = {
+    gateId: string;
+    direction: "ENTRY" | "EXIT";
+    uid: string;
+    member: boolean;
+    plate: string | null;
+    entryPlate?: string | null;
+    feeVnd: number | null;
+    durationMinutes?: number | null;
+    accepted: boolean;
+    message: string;
+    occurredAt: string;
+};
 
 function normalizeEsp32InputUrl(raw: string): string {
     const trimmed = raw.trim();
@@ -60,20 +84,24 @@ export function GateCameraPanel({
     gates: Gate[];
 }) {
     const previewRef = useRef<CameraPreviewHandle>(null);
+    const queryClient = useQueryClient();
 
     const [gateChoice, setGateChoice] = useState("");
     const [cameraChoice, setCameraChoice] = useState("");
+    const [rfidInput, setRfidInput] = useState("");
 
-    // Chế độ nguồn camera: "webcam" | "esp32" | "off"
-    const [cameraSource, setCameraSource] = useState<"webcam" | "esp32" | "off">("webcam");
+    const [cameraSource, setCameraSource] = useState<"relay" | "webcam" | "esp32" | "off">("webcam");
+    const [hasAutoSelectedRelay, setHasAutoSelectedRelay] = useState(false);
     const [esp32Url, setEsp32Url] = useState("http://192.168.1.50:81/stream");
     const [activeEsp32Url, setActiveEsp32Url] = useState("http://192.168.1.50:81/stream");
     const [localStream, setLocalStream] = useState<MediaStream | null>(null);
-    const [autoDetect, setAutoDetect] = useState(true);
+    const [autoDetect, setAutoDetect] = useState(direction === "ENTRY");
     const [isDetecting, setIsDetecting] = useState(false);
+    const isDetectingRef = useRef(false);
     const [detectMessage, setDetectMessage] = useState<string | null>(null);
 
-    // Lưu trữ kết quả AI nhận diện thực tế
+    const [liveDetections, setLiveDetections] = useState<PreviewDetection[]>([]);
+    const [rfidStatus, setRfidStatus] = useState<RfidStatusEvent | null>(null);
     const [liveDetection, setLiveDetection] = useState<LivePlateDetection | null>(null);
     const [realLatestPlate, setRealLatestPlate] = useState<{
         plate: string;
@@ -84,6 +112,12 @@ export function GateCameraPanel({
     const choices = gates.filter((g) => g.type === direction || g.type === "BOTH");
     const gate = choices.find((g) => g.id === gateChoice) ?? choices[0];
 
+    const liveState = useQuery({
+        queryKey: ["devices-live-state"],
+        queryFn: () => api.devices.liveState.query(),
+        refetchInterval: 1500,
+    });
+
     const cameras = useQuery({
         queryKey: ["gate-cameras", gate?.id],
         queryFn: () => api.gates.cameras.query({ gateId: gate!.id }),
@@ -92,16 +126,94 @@ export function GateCameraPanel({
     const camera =
         cameras.data?.find((c) => c.id === cameraChoice && c.isActive) ?? cameras.data?.find((c) => c.isActive);
 
-    // Lắng nghe các biển số nhận diện từ server
+    const stream = useQuery({
+        queryKey: ["gate-stream", camera?.id],
+        queryFn: () => api.gates.stream.query({ cameraId: camera!.id }),
+        enabled: !!camera,
+    });
+    const relayStreamUrl = stream.data?.access?.streamUrl ?? null;
+
+    useEffect(() => {
+        if (relayStreamUrl && !hasAutoSelectedRelay) {
+            setCameraSource("relay");
+            setHasAutoSelectedRelay(true);
+        }
+    }, [relayStreamUrl, hasAutoSelectedRelay]);
+
     const detections = useQuery({
         queryKey: ["gate-preview-detections", gate?.id],
         queryFn: () => api.gates.detections.query({ gateId: gate!.id, page: 1 }),
         enabled: !!gate,
-        refetchInterval: 1000,
+        refetchInterval: 2000,
     });
-    const latest = detections.data?.items.find((d) => d.cameraId === camera?.id);
 
-    // Kiểm tra trạng thái AI detector service
+    useEffect(() => {
+        if (!gate) return;
+        setLiveDetections([]);
+        const subPreview = realtimeApi.gates.preview.subscribe(undefined, {
+            onData: (item) => {
+                if (camera && item.cameraId !== camera.id && item.cameraId !== camera.providerCameraId) return;
+                const normalizedItem: PreviewDetection = {
+                    cameraId: camera?.id ?? item.cameraId,
+                    capturedAt: item.capturedAt,
+                    plateNumber: item.plateNumber,
+                    confidence: item.confidence,
+                    boundingBox: item.boundingBox,
+                };
+                setLiveDetections((current) => [normalizedItem, ...current].slice(0, 20));
+                const box = readBoundingBox(item.boundingBox);
+                if (item.plateNumber && box) {
+                    setLiveDetection({
+                        plate: item.plateNumber,
+                        confidence: Number(item.confidence ?? 0.9),
+                        normalized_bbox: {
+                            x: box.x,
+                            y: box.y,
+                            width: box.width,
+                            height: box.height,
+                        },
+                    });
+                    setRealLatestPlate({
+                        plate: item.plateNumber,
+                        confidence: Number(item.confidence ?? 0.9),
+                        time: dateTime(item.capturedAt),
+                    });
+                }
+                void queryClient.invalidateQueries({ queryKey: ["gate-preview-detections", gate.id] });
+                void queryClient.invalidateQueries({ queryKey: ["detections"] });
+                void queryClient.invalidateQueries({ queryKey: ["devices-live-state"] });
+            },
+        });
+        const subRfid = realtimeApi.gates.rfidStatus.subscribe(
+            { gateId: gate.id },
+            {
+                onData: (event) => {
+                    setRfidStatus(event);
+                    void queryClient.invalidateQueries({ queryKey: ["sessions"] });
+                    void queryClient.invalidateQueries({ queryKey: ["dashboard"] });
+                    void queryClient.invalidateQueries({ queryKey: ["gate-preview-detections", gate.id] });
+                    void queryClient.invalidateQueries({ queryKey: ["detections"] });
+                    void queryClient.invalidateQueries({ queryKey: ["devices-live-state"] });
+                },
+            },
+        );
+        return () => {
+            subPreview.unsubscribe();
+            subRfid.unsubscribe();
+        };
+    }, [gate, camera, queryClient]);
+
+    const mergedDetections: PreviewDetection[] = [
+        ...liveDetections,
+        ...(detections.data?.items ?? []).filter(
+            (item) =>
+                !liveDetections.some(
+                    (live) => live.cameraId === item.cameraId && live.capturedAt === item.capturedAt,
+                ),
+        ),
+    ];
+    const latest = mergedDetections.find((d) => !camera || d.cameraId === camera.id);
+
     const detectorStatus = useQuery({
         queryKey: ["detector-status"],
         queryFn: async () => {
@@ -109,14 +221,13 @@ export function GateCameraPanel({
                 const res = await fetch("/detector/status");
                 if (res.ok) return await res.json();
             } catch {
-                /* Detector server not running */
+                /* Detector HTTP server not running */
             }
             return { status: "offline" };
         },
-        refetchInterval: 2000,
+        refetchInterval: 3000,
     });
 
-    // Quản lý bật/tắt Webcam của máy tính
     useEffect(() => {
         let streamTrack: MediaStream | null = null;
         if (cameraSource === "webcam") {
@@ -143,12 +254,14 @@ export function GateCameraPanel({
         };
     }, [cameraSource]);
 
-    // Cập nhật cấu hình ESP32-CAM URL khi người dùng nhập
     const applyEsp32Url = (rawUrl: string) => {
         const normalized = normalizeEsp32InputUrl(rawUrl);
         setActiveEsp32Url(normalized);
-        const targetCameraId = camera?.id || "40000000-0000-0000-0000-000000000001";
-        // Giải phóng kết nối ngầm nếu có để trình duyệt không bị tranh chấp cổng 81 với ESP32-CAM
+        const targetCameraId =
+            camera?.id ||
+            (direction === "EXIT"
+                ? "40000000-0000-0000-0000-000000000002"
+                : "40000000-0000-0000-0000-000000000001");
         fetch("/detector/switch", {
             method: "POST",
             headers: { "Content-Type": "application/json" },
@@ -165,13 +278,24 @@ export function GateCameraPanel({
         }
     }, [cameraSource, esp32Url, camera?.id]);
 
-    // Hàm gửi snapshot từ Webcam hoặc ESP32-CAM lên AI Detector để nhận diện biển số
     async function triggerDetection(snapshotBase64?: string | null) {
+        if (isDetectingRef.current) return;
         const snap = snapshotBase64 || previewRef.current?.captureSnapshot() || "";
-        if (cameraSource === "webcam" && !snap) return;
+        if ((cameraSource === "webcam" || cameraSource === "relay") && !snap) {
+            if (snapshotBase64 === undefined) {
+                setDetectMessage("Chưa nhận được khung hình từ camera. Hãy đảm bảo webcam đang hoạt động.");
+            }
+            return;
+        }
         if (cameraSource === "off") return;
 
-        const targetCameraId = camera?.id || "40000000-0000-0000-0000-000000000001";
+        const defaultCameraId =
+            direction === "EXIT"
+                ? "40000000-0000-0000-0000-000000000002"
+                : "40000000-0000-0000-0000-000000000001";
+        const targetCameraId = camera?.id || defaultCameraId;
+
+        isDetectingRef.current = true;
         setIsDetecting(true);
         try {
             const res = await fetch("/detector/detect", {
@@ -197,34 +321,110 @@ export function GateCameraPanel({
                     setDetectMessage(
                         `🎯 Nhận diện thành công: ${top.plate} (${Math.round(top.confidence * 100)}%)`,
                     );
-                    void detections.refetch();
 
-                    // Giữ khung nhận diện 5 giây
+                    // Đồng bộ trực tiếp tới backend API để cập nhật trạng thái hiển thị tại cổng theo đúng nghiệp vụ
+                    try {
+                        const normBbox = top.normalized_bbox ?? {
+                            x: (top.bbox?.[0] ?? 120) / 640,
+                            y: (top.bbox?.[1] ?? 150) / 480,
+                            width: ((top.bbox?.[2] ?? 420) - (top.bbox?.[0] ?? 120)) / 640,
+                            height: ((top.bbox?.[3] ?? 260) - (top.bbox?.[1] ?? 150)) / 480,
+                        };
+                        await api.gates.ingest.mutate({
+                            schemaVersion: 1,
+                            eventId: crypto.randomUUID(),
+                            cameraId: targetCameraId,
+                            capturedAt: new Date().toISOString(),
+                            plateNumber: top.plate,
+                            confidence: top.confidence,
+                            boundingBox: {
+                                x: Math.max(0, Math.min(0.9, Number(normBbox.x ?? 0.2))),
+                                y: Math.max(0, Math.min(0.9, Number(normBbox.y ?? 0.3))),
+                                width: Math.max(0.05, Math.min(0.9, Number(normBbox.width ?? 0.4))),
+                                height: Math.max(0.05, Math.min(0.9, Number(normBbox.height ?? 0.2))),
+                                coordinateSpace: "normalized",
+                            },
+                        });
+                    } catch (err) {
+                        console.warn("[gate] Lỗi đồng bộ nhận diện biển số:", err);
+                    }
+
+                    void detections.refetch();
+                    void liveState.refetch();
+
                     setTimeout(() => {
                         setLiveDetection((prev) => (prev?.plate === top.plate ? null : prev));
-                    }, 5000);
+                    }, 6000);
                 } else {
                     setLiveDetection(null);
+                    if (snapshotBase64 === undefined) {
+                        setDetectMessage(
+                            data.error
+                                ? `AI Detector: ${data.error}`
+                                : "ℹ Không phát hiện biển số xe rõ nét trong khung hình. Vui lòng căn chỉnh lại góc nhìn hoặc giữ yên camera.",
+                        );
+                    }
                 }
+            } else {
+                setDetectMessage(`Lỗi AI Detector HTTP (${res.status}): ${res.statusText}`);
             }
-        } catch {
-            setDetectMessage("Chưa kết nối được AI Detector (cổng 8000)");
+        } catch (err: any) {
+            if (cameraSource !== "relay") {
+                setDetectMessage(`Chưa kết nối được AI Detector HTTP (cổng 8000): ${err?.message || err}`);
+            }
         } finally {
+            isDetectingRef.current = false;
             setIsDetecting(false);
         }
     }
 
-    // Tự động nhận diện mỗi 1.2 giây cho CẢ Camera máy VÀ ESP32-CAM!
     useEffect(() => {
-        if (!autoDetect || cameraSource === "off") return;
+        if (!autoDetect || cameraSource === "off" || cameraSource === "relay") return;
         if (cameraSource === "webcam" && !localStream) return;
         if (cameraSource === "esp32" && !activeEsp32Url) return;
+        if (detectorStatus.data?.status !== "online" || detectorStatus.data?.ai_engine !== "yolov5") return;
 
-        const interval = setInterval(() => {
-            void triggerDetection();
-        }, 1200);
-        return () => clearInterval(interval);
-    }, [cameraSource, autoDetect, localStream, activeEsp32Url, camera?.id]);
+        let active = true;
+        let timerId = 0;
+        const tick = async () => {
+            if (!active) return;
+            if (!isDetectingRef.current) {
+                await triggerDetection("");
+            }
+            if (active) {
+                timerId = window.setTimeout(tick, 1500);
+            }
+        };
+        timerId = window.setTimeout(tick, 1000);
+        return () => {
+            active = false;
+            window.clearTimeout(timerId);
+        };
+    }, [cameraSource, autoDetect, localStream, activeEsp32Url, camera?.id, detectorStatus.data?.status, detectorStatus.data?.ai_engine]);
+
+    const tapRfid = useMutation({
+        mutationFn: async () => {
+            const plateCandidate = realLatestPlate?.plate ?? latest?.plateNumber ?? undefined;
+            return await api.devices.command.mutate({
+                deviceId: "80000000-0000-0000-0000-000000000001",
+                command: "rfid.read",
+                payload: {
+                    uid: rfidInput.trim().toUpperCase(),
+                    direction,
+                    gate: direction,
+                    plate: plateCandidate,
+                },
+            });
+        },
+        onSuccess: async () => {
+            await Promise.all([refresh(), liveState.refetch(), detections.refetch()]);
+        },
+    });
+
+    const screenMessage =
+        direction === "ENTRY"
+            ? (liveState.data?.entryScreenMessage ?? "Lối vào, còn trống 4 slot")
+            : (liveState.data?.exitScreenMessage ?? "Lối ra");
 
     return (
         <Panel title={title}>
@@ -245,7 +445,7 @@ export function GateCameraPanel({
                                         await api.devices.command.mutate({
                                             deviceId: "80000000-0000-0000-0000-000000000001",
                                             command: "barrier.open",
-                                            payload: { gate: direction },
+                                            payload: { gate: direction, barrier: direction },
                                         });
                                         await refresh();
                                     }}
@@ -260,7 +460,7 @@ export function GateCameraPanel({
                                         await api.devices.command.mutate({
                                             deviceId: "80000000-0000-0000-0000-000000000001",
                                             command: "barrier.close",
-                                            payload: { gate: direction },
+                                            payload: { gate: direction, barrier: direction },
                                         });
                                         await refresh();
                                     }}
@@ -271,7 +471,34 @@ export function GateCameraPanel({
                             </Stack>
                         </Stack>
 
-                        {/* Chọn cổng */}
+                        {/* Màn hình thông báo tại cổng theo đúng Logic nghiệp vụ */}
+                        <Box
+                            sx={{
+                                p: 1.5,
+                                bgcolor: "#0b2419",
+                                border: "2px solid #2e5c44",
+                                borderRadius: 1.5,
+                                color: "#69f0ae",
+                            }}
+                        >
+                            <Stack direction="row" spacing={1} sx={{ alignItems: "center", mb: 0.5 }}>
+                                <TvIcon fontSize="small" sx={{ color: "#69f0ae" }} />
+                                <Typography variant="caption" sx={{ color: "#a5d6a7", fontWeight: 700 }}>
+                                    MÀN HÌNH HIỂN THỊ TẠI {direction === "ENTRY" ? "CỔNG VÀO" : "CỔNG RA"}
+                                </Typography>
+                            </Stack>
+                            <Typography
+                                variant="subtitle1"
+                                sx={{
+                                    fontFamily: "'Courier New', Courier, monospace",
+                                    fontWeight: 700,
+                                    color: "#69f0ae",
+                                }}
+                            >
+                                {screenMessage}
+                            </Typography>
+                        </Box>
+
                         {choices.length > 1 && (
                             <TextField
                                 select
@@ -291,7 +518,22 @@ export function GateCameraPanel({
                             </TextField>
                         )}
 
-                        {/* Chọn nguồn Camera: Webcam vs ESP32-CAM */}
+                        {(cameras.data?.length ?? 0) > 1 && camera && (
+                            <TextField
+                                select
+                                size="small"
+                                label="Chọn camera"
+                                value={camera.id}
+                                onChange={(e) => setCameraChoice(e.target.value)}
+                            >
+                                {cameras.data!.map((c) => (
+                                    <MenuItem key={c.id} value={c.id}>
+                                        {c.name}
+                                    </MenuItem>
+                                ))}
+                            </TextField>
+                        )}
+
                         <Box sx={{ display: "flex", flexDirection: "column", gap: 1 }}>
                             <Typography variant="caption" sx={{ fontWeight: 600, color: "text.secondary" }}>
                                 NGUỒN CAMERA
@@ -304,6 +546,9 @@ export function GateCameraPanel({
                                 onChange={(_, next) => next && setCameraSource(next)}
                                 sx={{ width: "100%" }}
                             >
+                                <ToggleButton value="relay" sx={{ flex: 1, textTransform: "none", py: 0.75 }}>
+                                    <RelayIcon fontSize="small" sx={{ mr: 0.5 }} /> Rust Relay
+                                </ToggleButton>
                                 <ToggleButton value="webcam" sx={{ flex: 1, textTransform: "none", py: 0.75 }}>
                                     <VideocamIcon fontSize="small" sx={{ mr: 0.5 }} /> Camera máy
                                 </ToggleButton>
@@ -311,12 +556,11 @@ export function GateCameraPanel({
                                     <CameraIcon fontSize="small" sx={{ mr: 0.5 }} /> ESP32-CAM
                                 </ToggleButton>
                                 <ToggleButton value="off" sx={{ flex: 1, textTransform: "none", py: 0.75 }}>
-                                    <VideocamOffIcon fontSize="small" sx={{ mr: 0.5 }} /> Tắt Camera
+                                    <VideocamOffIcon fontSize="small" sx={{ mr: 0.5 }} /> Tắt
                                 </ToggleButton>
                             </ToggleButtonGroup>
                         </Box>
 
-                        {/* Cấu hình URL khi chọn ESP32-CAM */}
                         {cameraSource === "esp32" && (
                             <Stack direction="row" spacing={1}>
                                 <TextField
@@ -341,27 +585,32 @@ export function GateCameraPanel({
                     </>
                 )}
 
-                {/* Khung hiển thị Video Camera */}
                 <CameraPreview
                     ref={previewRef}
                     key={`${camera?.id ?? direction}-${cameraSource}`}
                     cameraId={camera?.id ?? "40000000-0000-0000-0000-000000000001"}
+                    streamUrl={cameraSource === "relay" ? relayStreamUrl : null}
                     stream={cameraSource === "webcam" ? localStream : null}
                     mjpegUrl={cameraSource === "esp32" ? activeEsp32Url : null}
-                    detections={detections.data?.items ?? []}
+                    detections={mergedDetections}
                     liveDetection={liveDetection}
                     message={
                         !gate
                             ? "Chưa cấu hình cổng"
-                            : cameraSource === "webcam" && !localStream
-                              ? "Đang yêu cầu quyền mở webcam máy tính…"
-                              : cameraSource === "esp32"
-                                ? "Đang tải luồng ảnh từ ESP32-CAM…"
-                                : "Camera đang tạm dừng hiển thị"
+                            : cameraSource === "relay"
+                              ? stream.isPending
+                                  ? "Đang tải cấu hình Rust Camera Relay…"
+                                  : relayStreamUrl
+                                    ? "Đang kết nối WebSocket tới Rust Camera Relay…"
+                                    : "Chưa cấu hình CAMERA_RELAY_URL (hoặc có thể chọn tab Camera máy / ESP32-CAM)"
+                              : cameraSource === "webcam" && !localStream
+                                ? "Đang yêu cầu quyền mở webcam máy tính…"
+                                : cameraSource === "esp32"
+                                  ? "Đang tải luồng ảnh từ ESP32-CAM…"
+                                  : "Camera đang tạm dừng hiển thị"
                     }
                 />
 
-                {/* Thanh điều khiển Nhận diện Biển số (AI) - Hoạt động cho cả Camera máy VÀ ESP32-CAM */}
                 <Stack
                     direction="row"
                     sx={{ alignItems: "center", justifyContent: "space-between", flexWrap: "wrap", gap: 1 }}
@@ -370,14 +619,28 @@ export function GateCameraPanel({
                         <Chip
                             size="small"
                             variant="outlined"
-                            color={detectorStatus.data?.status === "online" ? "success" : "default"}
+                            color={
+                                cameraSource === "relay"
+                                    ? "success"
+                                    : detectorStatus.data?.status === "online" &&
+                                        detectorStatus.data?.ai_engine === "yolov5"
+                                      ? "success"
+                                      : detectorStatus.data?.status === "online"
+                                        ? "warning"
+                                        : "default"
+                            }
                             label={
-                                detectorStatus.data?.status === "online"
-                                    ? "🟢 AI Detector: Hoạt động"
-                                    : "⚪ AI Detector: Chưa bật"
+                                cameraSource === "relay"
+                                    ? "🟢 AI Detector WS & Rust Relay"
+                                    : detectorStatus.data?.status === "online" &&
+                                        detectorStatus.data?.ai_engine === "yolov5"
+                                      ? "🟢 AI Detector: Sẵn sàng"
+                                      : detectorStatus.data?.status === "online"
+                                        ? "🟡 AI: Đang nạp mô hình..."
+                                        : "⚪ AI Detector HTTP: Chưa bật"
                             }
                         />
-                        {cameraSource !== "off" && (
+                        {cameraSource !== "off" && cameraSource !== "relay" && (
                             <FormControlLabel
                                 control={
                                     <Switch
@@ -415,10 +678,9 @@ export function GateCameraPanel({
                     </Alert>
                 )}
 
-                {/* Thông tin biển số nhận diện gần nhất */}
                 <Box sx={{ p: 1.5, bgcolor: "action.hover", borderRadius: 1 }}>
                     <Typography variant="body2" sx={{ fontWeight: 600 }}>
-                        Biển số nhận diện gần nhất:{" "}
+                        Biển số gần nhất:{" "}
                         <span style={{ color: "#00e676", fontSize: "1.05rem" }}>
                             {realLatestPlate?.plate ?? latest?.plateNumber ?? "Chưa có nhận diện"}
                         </span>
@@ -426,15 +688,64 @@ export function GateCameraPanel({
                     {(realLatestPlate || latest) && (
                         <Typography variant="caption" color="text.secondary" sx={{ display: "block", mt: 0.5 }}>
                             Thời gian: {realLatestPlate ? realLatestPlate.time : dateTime(latest!.capturedAt)}
-                            {" | Độ chính xác: "}
+                            {" | Độ tin cậy: "}
                             {realLatestPlate
                                 ? `${Math.round(realLatestPlate.confidence * 100)}%`
-                                : latest?.confidence
-                                  ? `${Math.round(Number(latest.confidence) * 100)}%`
+                                : latest?.confidence != null
+                                  ? `${(Number(latest.confidence) * 100).toLocaleString("vi-VN")}%`
                                   : "Chưa xác định"}
                         </Typography>
                     )}
                 </Box>
+
+                {/* Quẹt thẻ RFID trực tiếp tại cổng */}
+                {gate && (
+                    <Stack direction={{ xs: "column", sm: "row" }} spacing={1}>
+                        <TextField
+                            size="small"
+                            fullWidth
+                            label={`Quẹt thẻ RFID tại ${direction === "ENTRY" ? "cổng vào" : "cổng ra"}`}
+                            placeholder="Nhập mã thẻ RFID (VD: CARD-001)"
+                            value={rfidInput}
+                            onChange={(e) => setRfidInput(e.target.value)}
+                        />
+                        <Button
+                            variant="contained"
+                            startIcon={<CreditCardIcon />}
+                            disabled={!rfidInput.trim() || tapRfid.isPending}
+                            onClick={() => tapRfid.mutate()}
+                            sx={{ whiteSpace: "nowrap" }}
+                        >
+                            Quẹt thẻ
+                        </Button>
+                    </Stack>
+                )}
+
+                {tapRfid.data && (
+                    <Alert
+                        severity={tapRfid.data.status === "COMPLETED" ? "success" : "error"}
+                        onClose={() => tapRfid.reset()}
+                    >
+                        {tapRfid.data.message}
+                    </Alert>
+                )}
+
+                {rfidStatus && (
+                    <Alert severity={rfidStatus.accepted ? "success" : "error"} sx={{ mt: 1 }}>
+                        <Typography variant="subtitle2" sx={{ fontWeight: 700 }}>
+                            {rfidStatus.member ? "[ĐÃ ĐĂNG KÝ]" : "[CHƯA ĐĂNG KÝ]"}{" "}
+                            {rfidStatus.direction === "ENTRY" ? "CỔNG VÀO" : "CỔNG RA"} — Thẻ: {rfidStatus.uid}
+                        </Typography>
+                        <Typography variant="body2" sx={{ mt: 0.5 }}>
+                            <strong>Thông báo màn hình:</strong> {rfidStatus.message}
+                        </Typography>
+                        {rfidStatus.plate && (
+                            <Typography variant="caption" sx={{ display: "block", mt: 0.25 }}>
+                                Biển số: {rfidStatus.plate} | Thời gian: {dateTime(rfidStatus.occurredAt)}
+                            </Typography>
+                        )}
+                    </Alert>
+                )}
             </Stack>
         </Panel>
     );

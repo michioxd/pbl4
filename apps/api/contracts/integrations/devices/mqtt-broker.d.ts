@@ -3,6 +3,7 @@ export declare class MqttBrokerService {
     private server;
     private externalClient;
     private clients;
+    private retained;
     private handlers;
     private started;
     private mode;
@@ -20,6 +21,7 @@ export declare class MqttBrokerService {
             subscriptions: string[];
         }[];
     };
+    hasSubscriberForTopic(topic: string): boolean;
     isDeviceConnected(serialOrId?: string): boolean;
     getLanIps(): string[];
     start(): void;

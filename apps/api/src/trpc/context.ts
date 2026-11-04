@@ -3,11 +3,13 @@ import { and, eq, gt } from "drizzle-orm";
 import { createHash } from "node:crypto";
 import { db } from "../db/client.ts";
 import { sessions, users } from "../db/schema/index.ts";
+import type { IncomingMessage } from "node:http";
+import type { CreateExpressContextOptions } from "@trpc/server/adapters/express";
 
 export const SESSION_COOKIE = "session";
 export const hashSessionToken = (token: string) => createHash("sha256").update(token).digest("hex");
 
-export interface AuthUser {
+export interface SessionUser {
     id: string;
     username: string;
     fullName: string;
@@ -16,18 +18,19 @@ export interface AuthUser {
 
 export interface Context {
     db: typeof db;
-    user: AuthUser | null;
+    user: SessionUser | null;
     sessionHash: string | null;
     req: Request;
     resHeaders: Headers;
 }
 
-function cookieValue(header: string, name: string): string | null {
+function readCookie(header: string | null, name: string): string | null {
+    if (!header) return null;
     for (const part of header.split(";")) {
-        const [key, ...value] = part.trim().split("=");
-        if (key === name) {
+        const [rawKey, ...rest] = part.trim().split("=");
+        if (rawKey === name) {
             try {
-                return decodeURIComponent(value.join("="));
+                return decodeURIComponent(rest.join("="));
             } catch {
                 return null;
             }
@@ -37,25 +40,54 @@ function cookieValue(header: string, name: string): string | null {
 }
 
 export async function createContext({ req, resHeaders }: FetchCreateContextFnOptions): Promise<Context> {
-    let user: AuthUser | null = null;
-    const token = cookieValue(req.headers.get("cookie") ?? "", SESSION_COOKIE);
-    const sessionHash = token ? hashSessionToken(token) : null;
+    const token = readCookie(req.headers.get("cookie"), SESSION_COOKIE);
+    if (!token) return { db, user: null, sessionHash: null, req, resHeaders };
+    const sessionHash = hashSessionToken(token);
+    const [row] = await db
+        .select({
+            id: users.id,
+            username: users.username,
+            fullName: users.fullName,
+            role: users.role,
+            isActive: users.isActive,
+        })
+        .from(sessions)
+        .innerJoin(users, eq(sessions.userId, users.id))
+        .where(and(eq(sessions.token, sessionHash), gt(sessions.expiresAt, new Date())))
+        .limit(1);
 
-    if (sessionHash) {
-        const [row] = await db
-            .select({ userId: sessions.userId, username: users.username, fullName: users.fullName, role: users.role })
-            .from(sessions)
-            .innerJoin(users, eq(sessions.userId, users.id))
-            .where(and(eq(sessions.token, sessionHash), gt(sessions.expiresAt, new Date()), eq(users.isActive, true)))
-            .limit(1);
-        if (row)
-            user = {
-                id: row.userId,
-                username: row.username,
-                fullName: row.fullName,
-                role: row.role as AuthUser["role"],
-            };
-    }
+    const user =
+        row && row.isActive ? { id: row.id, username: row.username, fullName: row.fullName, role: row.role } : null;
 
     return { db, user, sessionHash, req, resHeaders };
+}
+
+export async function createWebSocketContext(req: IncomingMessage): Promise<Context> {
+    const headers = new Headers();
+    if (req.headers.cookie) headers.set("cookie", req.headers.cookie);
+    return createContext({
+        req: new Request("http://localhost/trpc", { headers }),
+        resHeaders: headers,
+        info: {} as FetchCreateContextFnOptions["info"],
+    });
+}
+
+export function expressResponseMeta({ ctx }: { ctx?: Context }) {
+    return { headers: ctx?.resHeaders };
+}
+
+export async function createExpressContext({ req }: CreateExpressContextOptions): Promise<Context> {
+    const headers = new Headers();
+    for (const [key, value] of Object.entries(req.headers)) {
+        if (typeof value === "string") headers.set(key, value);
+        else if (Array.isArray(value)) headers.set(key, value.join(", "));
+    }
+    return createContext({
+        req: new Request(`${req.protocol}://${req.get("host")}${req.originalUrl}`, {
+            method: req.method,
+            headers,
+        }),
+        resHeaders: new Headers(),
+        info: {} as FetchCreateContextFnOptions["info"],
+    });
 }

@@ -1,4 +1,5 @@
 import { useEffect, useState } from "react";
+import DeleteIcon from "@mui/icons-material/Delete";
 import { useMutation, useQuery } from "@tanstack/react-query";
 import { Alert, Button, Checkbox, FormControlLabel, MenuItem, Stack, TextField } from "@mui/material";
 import { api, refresh } from "../../services/api";
@@ -7,14 +8,17 @@ import { labels, money } from "../../shared/format";
 
 type VehicleType = "CAR" | "MOTORBIKE" | "TRUCK" | "BUS" | "OTHER";
 type GateStatus = "OPEN" | "CLOSED" | "MAINTENANCE";
+type GateType = "ENTRY" | "EXIT" | "BOTH";
+
 export function SettingsPage({ canWrite }: { canWrite: boolean }) {
     const [lotName, setLotName] = useState(""),
         [lotAddress, setLotAddress] = useState(""),
         [lotActive, setLotActive] = useState(true);
     const [gateId, setGateId] = useState(""),
         [gateName, setGateName] = useState(""),
+        [gateType, setGateType] = useState<GateType>("ENTRY"),
         [gateActive, setGateActive] = useState(true),
-        [gateStatus, setGateStatus] = useState<GateStatus>("OPEN");
+        [gateStatus, setGateStatus] = useState<GateStatus>("CLOSED");
     const [vehicleType, setVehicleType] = useState<VehicleType>("MOTORBIKE"),
         [name, setName] = useState("Giá tiêu chuẩn"),
         [baseFee, setBaseFee] = useState(5000),
@@ -33,7 +37,7 @@ export function SettingsPage({ canWrite }: { canWrite: boolean }) {
         queryKey: ["settings", "preferences"],
         queryFn: () => api.settings.get.query({ key: "preferences" }),
     });
-    const preferenceValue = system.data?.value;
+    const preferenceValue = system.data && !Array.isArray(system.data) ? system.data.value : undefined;
     const siteName =
         siteNameDraft ??
         (typeof preferenceValue === "object" &&
@@ -61,8 +65,28 @@ export function SettingsPage({ canWrite }: { canWrite: boolean }) {
     });
     const saveGate = useMutation({
         mutationFn: () =>
-            api.gates.save.mutate({ id: gateId, name: gateName.trim(), isActive: gateActive, status: gateStatus }),
-        onSuccess: refresh,
+            api.gates.save.mutate({
+                id: gateId || undefined,
+                name: gateName.trim(),
+                type: gateType,
+                isActive: gateActive,
+                status: gateStatus,
+            }),
+        onSuccess: async () => {
+            setGateId("");
+            setGateName("");
+            await refresh();
+        },
+    });
+    const removeGate = useMutation({
+        mutationFn: (id: string) => api.gates.remove.mutate({ id }),
+        onSuccess: async (_, deletedId) => {
+            if (gateId === deletedId) {
+                setGateId("");
+                setGateName("");
+            }
+            await refresh();
+        },
     });
     const pricingValid =
         !!name.trim() &&
@@ -83,6 +107,10 @@ export function SettingsPage({ canWrite }: { canWrite: boolean }) {
                 maxDailyFeeVnd: null,
                 isActive: true,
             }),
+        onSuccess: refresh,
+    });
+    const removePricing = useMutation({
+        mutationFn: (id: string) => api.parking.removePricingRule.mutate({ id }),
         onSuccess: refresh,
     });
     const savePreferences = useMutation({
@@ -161,6 +189,7 @@ export function SettingsPage({ canWrite }: { canWrite: boolean }) {
                                             onClick={() => {
                                                 setGateId(v.id);
                                                 setGateName(v.name);
+                                                setGateType(v.type as GateType);
                                                 setGateActive(v.isActive);
                                                 setGateStatus(v.status);
                                             }}
@@ -171,6 +200,24 @@ export function SettingsPage({ canWrite }: { canWrite: boolean }) {
                                 },
                                 { label: "Loại", render: (v) => labels[v.type] },
                                 { label: "Trạng thái", render: (v) => labels[v.status] },
+                                ...(canWrite
+                                    ? [
+                                          {
+                                              label: "Thao tác",
+                                              render: (v: NonNullable<typeof gates.data>["items"][number]) => (
+                                                  <Button
+                                                      size="small"
+                                                      color="error"
+                                                      startIcon={<DeleteIcon />}
+                                                      disabled={removeGate.isPending}
+                                                      onClick={() => removeGate.mutate(v.id)}
+                                                  >
+                                                      Xóa
+                                                  </Button>
+                                              ),
+                                          },
+                                      ]
+                                    : []),
                             ]}
                         />
                     )}
@@ -182,6 +229,18 @@ export function SettingsPage({ canWrite }: { canWrite: boolean }) {
                                 value={gateName}
                                 onChange={(e) => setGateName(e.target.value)}
                             />
+                            <TextField
+                                select
+                                label="Loại cổng"
+                                value={gateType}
+                                onChange={(e) => setGateType(e.target.value as GateType)}
+                            >
+                                {(["ENTRY", "EXIT", "BOTH"] as const).map((v) => (
+                                    <MenuItem key={v} value={v}>
+                                        {labels[v]}
+                                    </MenuItem>
+                                ))}
+                            </TextField>
                             <TextField
                                 select
                                 label="Trạng thái"
@@ -202,14 +261,26 @@ export function SettingsPage({ canWrite }: { canWrite: boolean }) {
                             />
                             <Button
                                 variant="contained"
-                                disabled={!gateId || !gateName.trim() || saveGate.isPending}
+                                disabled={!gateName.trim() || saveGate.isPending}
                                 onClick={() => saveGate.mutate()}
                             >
-                                Lưu cổng
+                                {gateId ? "Lưu cổng" : "Thêm cổng"}
                             </Button>
+                            {gateId && (
+                                <Button
+                                    variant="outlined"
+                                    onClick={() => {
+                                        setGateId("");
+                                        setGateName("");
+                                    }}
+                                >
+                                    Hủy chọn
+                                </Button>
+                            )}
                         </Stack>
                     )}
                     {result(saveGate, "Đã lưu cổng.")}
+                    {result(removeGate, "Đã xóa cổng.")}
                 </Stack>
             </Panel>
             <Panel title="Biểu phí">
@@ -225,6 +296,24 @@ export function SettingsPage({ canWrite }: { canWrite: boolean }) {
                                     label: "Mức tiếp",
                                     render: (v) => `${money(v.additionalFeeVnd)} / ${v.additionalMinutes} phút`,
                                 },
+                                ...(canWrite
+                                    ? [
+                                          {
+                                              label: "Thao tác",
+                                              render: (v: NonNullable<typeof pricing.data>[number]) => (
+                                                  <Button
+                                                      size="small"
+                                                      color="error"
+                                                      startIcon={<DeleteIcon />}
+                                                      disabled={removePricing.isPending}
+                                                      onClick={() => removePricing.mutate(v.id)}
+                                                  >
+                                                      Xóa
+                                                  </Button>
+                                              ),
+                                          },
+                                      ]
+                                    : []),
                             ]}
                         />
                     )}
@@ -270,6 +359,7 @@ export function SettingsPage({ canWrite }: { canWrite: boolean }) {
                         <Alert severity="info">Phí phải là số nguyên không âm; số phút phải là số nguyên dương.</Alert>
                     )}
                     {result(savePricing, "Đã lưu biểu phí.")}
+                    {result(removePricing, "Đã xóa biểu phí.")}
                 </Stack>
             </Panel>
             <Panel title="Tùy chọn hệ thống">

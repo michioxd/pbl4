@@ -38,6 +38,17 @@ export declare const vehiclesRouter: import("@trpc/server").TRPCBuiltRouter<{
             total: number;
         };
         meta: object;
+        errorShape: {
+            message: string;
+            data: {
+                stack: undefined;
+                zodError: z.typeToFlattenedError<any, string> | null;
+                code: import("@trpc/server").TRPC_ERROR_CODE_KEY;
+                httpStatus: number;
+                path?: string;
+            };
+            code: import("@trpc/server").TRPC_ERROR_CODE_NUMBER;
+        };
     }>;
     get: import("@trpc/server").TRPCQueryProcedure<{
         input: {
@@ -64,6 +75,17 @@ export declare const vehiclesRouter: import("@trpc/server").TRPCBuiltRouter<{
             updatedAt: Date;
         } | null;
         meta: object;
+        errorShape: {
+            message: string;
+            data: {
+                stack: undefined;
+                zodError: z.typeToFlattenedError<any, string> | null;
+                code: import("@trpc/server").TRPC_ERROR_CODE_KEY;
+                httpStatus: number;
+                path?: string;
+            };
+            code: import("@trpc/server").TRPC_ERROR_CODE_NUMBER;
+        };
     }>;
     save: import("@trpc/server").TRPCMutationProcedure<{
         input: {
@@ -79,6 +101,17 @@ export declare const vehiclesRouter: import("@trpc/server").TRPCBuiltRouter<{
             id: string;
         };
         meta: object;
+        errorShape: {
+            message: string;
+            data: {
+                stack: undefined;
+                zodError: z.typeToFlattenedError<any, string> | null;
+                code: import("@trpc/server").TRPC_ERROR_CODE_KEY;
+                httpStatus: number;
+                path?: string;
+            };
+            code: import("@trpc/server").TRPC_ERROR_CODE_NUMBER;
+        };
     }>;
     associateTag: import("@trpc/server").TRPCMutationProcedure<{
         input: {
@@ -89,6 +122,17 @@ export declare const vehiclesRouter: import("@trpc/server").TRPCBuiltRouter<{
             ok: boolean;
         };
         meta: object;
+        errorShape: {
+            message: string;
+            data: {
+                stack: undefined;
+                zodError: z.typeToFlattenedError<any, string> | null;
+                code: import("@trpc/server").TRPC_ERROR_CODE_KEY;
+                httpStatus: number;
+                path?: string;
+            };
+            code: import("@trpc/server").TRPC_ERROR_CODE_NUMBER;
+        };
     }>;
     disable: import("@trpc/server").TRPCMutationProcedure<{
         input: {
@@ -98,5 +142,16 @@ export declare const vehiclesRouter: import("@trpc/server").TRPCBuiltRouter<{
             ok: boolean;
         };
         meta: object;
+        errorShape: {
+            message: string;
+            data: {
+                stack: undefined;
+                zodError: z.typeToFlattenedError<any, string> | null;
+                code: import("@trpc/server").TRPC_ERROR_CODE_KEY;
+                httpStatus: number;
+                path?: string;
+            };
+            code: import("@trpc/server").TRPC_ERROR_CODE_NUMBER;
+        };
     }>;
 }>>;

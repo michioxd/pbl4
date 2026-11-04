@@ -1,15 +1,76 @@
 import { z } from "zod";
-import { eq, ilike, count, desc, and, gte, lte } from "drizzle-orm";
+import { eq, ilike, count, desc, and, gte, lte, or } from "drizzle-orm";
 import { router, protectedProcedure, operatorProcedure, adminProcedure } from "../../trpc/trpc.ts";
-import { gates, cameras, plateDetections } from "../../db/schema/index.ts";
+import { gates, cameras, parkingLots, plateDetections } from "../../db/schema/index.ts";
 
 import { TRPCError } from "@trpc/server";
 import { cameraProvider } from "../../integrations/camera/provider.ts";
-import { detectionProvider, plateDetectionEventSchema } from "../../integrations/ai/provider.ts";
+import {
+    detectionProvider,
+    emitPlatePreview,
+    plateDetectionEventSchema,
+    subscribePlatePreviews,
+    type PlateDetectionEvent,
+} from "../../integrations/ai/provider.ts";
 import { hardwareController } from "../../integrations/devices/hardware-controller.ts";
 import { audit } from "../audit.ts";
+import { subscribeRfidProcess, type RfidProcessStatus } from "../sessions/rfid-events.ts";
 
 export const gatesRouter = router({
+    rfidStatus: protectedProcedure
+        .input(z.object({ gateId: z.string().uuid() }))
+        .subscription(async function* ({ input, signal }) {
+            const abortSignal = signal ?? new AbortController().signal;
+            const queue: RfidProcessStatus[] = [];
+            let wake: (() => void) | undefined;
+            const unsubscribe = subscribeRfidProcess((event) => {
+                if (event.gateId === input.gateId) {
+                    queue.push(event);
+                    wake?.();
+                }
+            });
+            const onAbort = () => wake?.();
+            abortSignal.addEventListener("abort", onAbort, { once: true });
+            try {
+                while (!abortSignal.aborted) {
+                    if (!queue.length) await new Promise<void>((resolve) => (wake = resolve));
+                    while (queue.length) {
+                        const event = queue.shift();
+                        if (event) yield event;
+                    }
+                }
+            } finally {
+                abortSignal.removeEventListener("abort", onAbort);
+                unsubscribe();
+                wake?.();
+            }
+        }),
+
+    preview: protectedProcedure.subscription(async function* ({ signal }) {
+        const abortSignal = signal ?? new AbortController().signal;
+        const queue: PlateDetectionEvent[] = [];
+        let wake: (() => void) | undefined;
+        const unsubscribe = subscribePlatePreviews((event) => {
+            queue.push(event);
+            wake?.();
+        });
+        const onAbort = () => wake?.();
+        abortSignal.addEventListener("abort", onAbort, { once: true });
+        try {
+            while (!abortSignal.aborted) {
+                if (!queue.length) await new Promise<void>((resolve) => (wake = resolve));
+                while (queue.length) {
+                    const event = queue.shift();
+                    if (event) yield event;
+                }
+            }
+        } finally {
+            abortSignal.removeEventListener("abort", onAbort);
+            unsubscribe();
+            wake?.();
+        }
+    }),
+
     list: protectedProcedure
         .input(z.object({ search: z.string().optional(), page: z.number().int().min(1).default(1) }))
         .query(async ({ ctx, input }) => {
@@ -54,48 +115,124 @@ export const gatesRouter = router({
     save: adminProcedure
         .input(
             z.object({
-                id: z.string().uuid(),
+                id: z.string().uuid().optional(),
                 name: z.string().trim().min(1).max(64),
+                type: z.enum(["ENTRY", "EXIT", "BOTH"]).optional(),
                 isActive: z.boolean(),
                 status: z.enum(["OPEN", "CLOSED", "MAINTENANCE"]),
             }),
         )
         .mutation(async ({ ctx, input }) => {
-            const [gate] = await ctx.db
-                .update(gates)
-                .set({ name: input.name, isActive: input.isActive, status: input.status, updatedAt: new Date() })
-                .where(eq(gates.id, input.id))
+            if (input.id) {
+                const [gate] = await ctx.db
+                    .update(gates)
+                    .set({
+                        name: input.name,
+                        ...(input.type ? { type: input.type } : {}),
+                        isActive: input.isActive,
+                        status: input.status,
+                        updatedAt: new Date(),
+                    })
+                    .where(eq(gates.id, input.id))
+                    .returning({ id: gates.id });
+                if (!gate) throw new TRPCError({ code: "NOT_FOUND", message: "Không tìm thấy cổng" });
+                await audit(ctx, "gate.save", "gate", gate.id);
+                return gate;
+            }
+            const [site] = await ctx.db.select({ id: parkingLots.id }).from(parkingLots).limit(1);
+            if (!site) throw new TRPCError({ code: "NOT_FOUND", message: "Chưa cấu hình bãi đỗ xe" });
+            const [created] = await ctx.db
+                .insert(gates)
+                .values({
+                    lotId: site.id,
+                    name: input.name,
+                    type: input.type ?? "BOTH",
+                    isActive: input.isActive,
+                    status: input.status,
+                })
                 .returning({ id: gates.id });
-            if (!gate) throw new TRPCError({ code: "NOT_FOUND", message: "Không tìm thấy cổng" });
-            await audit(ctx, "gate.save", "gate", gate.id);
-            return gate;
+            await audit(ctx, "gate.create", "gate", created!.id);
+            return created!;
         }),
-    cameras: protectedProcedure.input(z.object({ gateId: z.string().uuid().optional() })).query(({ ctx, input }) =>
-        ctx.db
-            .select()
-            .from(cameras)
-            .where(input.gateId ? eq(cameras.gateId, input.gateId) : undefined)
-            .limit(100),
-    ),
+
+    remove: adminProcedure
+        .input(z.object({ id: z.string().uuid() }))
+        .mutation(async ({ ctx, input }) => {
+            const [gate] = await ctx.db
+                .delete(gates)
+                .where(eq(gates.id, input.id))
+                .returning({ id: gates.id, name: gates.name });
+            if (!gate) throw new TRPCError({ code: "NOT_FOUND", message: "Không tìm thấy cổng cần xóa" });
+            await audit(ctx, "gate.remove", "gate", gate.id, `Xóa cổng ${gate.name}`);
+            return { ok: true, id: gate.id };
+        }),
+
+    cameras: protectedProcedure
+        .input(z.object({ gateId: z.string().uuid().optional() }))
+        .query(async ({ ctx, input }) => {
+            if (input.gateId) {
+                const [gate] = await ctx.db.select({ type: gates.type }).from(gates).where(eq(gates.id, input.gateId));
+                const defaults = {
+                    ENTRY: {
+                        id: "40000000-0000-0000-0000-000000000001",
+                        name: "Camera cổng vào",
+                        providerCameraId: "camera-entry",
+                    },
+                    EXIT: {
+                        id: "40000000-0000-0000-0000-000000000002",
+                        name: "Camera cổng ra",
+                        providerCameraId: "camera-exit",
+                    },
+                } as const;
+                const fallback = gate?.type === "ENTRY" || gate?.type === "EXIT" ? defaults[gate.type] : undefined;
+                if (fallback) {
+                    await ctx.db
+                        .insert(cameras)
+                        .values({ ...fallback, gateId: input.gateId, isActive: true })
+                        .onConflictDoNothing({ target: cameras.id });
+                }
+            }
+            return ctx.db
+                .select()
+                .from(cameras)
+                .where(input.gateId ? eq(cameras.gateId, input.gateId) : undefined)
+                .limit(100);
+        }),
+
     stream: protectedProcedure.input(z.object({ cameraId: z.string().uuid() })).query(async ({ ctx, input }) => {
         const [camera] = await ctx.db.select().from(cameras).where(eq(cameras.id, input.cameraId));
         if (!camera?.isActive) throw new TRPCError({ code: "NOT_FOUND", message: "Không tìm thấy camera hoạt động" });
         return {
-            mode: "mock" as const,
-            access: await cameraProvider.getStreamAccess(camera.id),
-            status: await cameraProvider.getCameraStatus(camera.id),
+            mode: "live" as const,
+            access: await cameraProvider.getStreamAccess(camera.providerCameraId ?? camera.id),
+            status: await cameraProvider.getCameraStatus(camera.providerCameraId ?? camera.id),
         };
     }),
+
     ingest: operatorProcedure.input(plateDetectionEventSchema).mutation(async ({ ctx, input }) => {
         const event = detectionProvider.normalizeExternalEvent(input);
-        const [camera] = await ctx.db.select().from(cameras).where(eq(cameras.id, event.cameraId));
-        if (!camera?.isActive) throw new TRPCError({ code: "BAD_REQUEST", message: "Camera không hợp lệ" });
+        let [camera] = await ctx.db.select().from(cameras).where(eq(cameras.id, event.cameraId));
+        if (!camera) {
+            const [fallback] = await ctx.db
+                .select()
+                .from(cameras)
+                .where(
+                    or(
+                        eq(cameras.providerCameraId, event.cameraId),
+                        eq(cameras.id, "40000000-0000-0000-0000-000000000001"),
+                    ),
+                )
+                .limit(1);
+            camera = fallback;
+        }
+
+        emitPlatePreview(event);
         const [created] = await ctx.db
             .insert(plateDetections)
             .values({
                 externalEventId: event.eventId,
-                cameraId: camera.id,
-                gateId: camera.gateId,
+                cameraId: camera?.id ?? event.cameraId,
+                gateId: camera?.gateId,
                 plateNumber: event.plateNumber,
                 confidence: String(event.confidence),
                 boundingBox: event.boundingBox,
@@ -104,22 +241,37 @@ export const gatesRouter = router({
             })
             .onConflictDoNothing({ target: plateDetections.externalEventId })
             .returning({ id: plateDetections.id });
+
+        let direction: "ENTRY" | "EXIT" = "ENTRY";
+        if (camera?.gateId) {
+            const [gateRow] = await ctx.db.select({ type: gates.type }).from(gates).where(eq(gates.id, camera.gateId));
+            if (gateRow?.type === "EXIT") direction = "EXIT";
+        } else if (
+            camera?.providerCameraId === "camera-exit" ||
+            event.cameraId === "40000000-0000-0000-0000-000000000002"
+        ) {
+            direction = "EXIT";
+        }
+
+        if (event.plateNumber) {
+            await hardwareController.onPlateDetected({
+                direction,
+                plateNumber: event.plateNumber,
+                confidence: event.confidence,
+                detectionId: created?.id,
+            });
+        }
+
         if (created) {
-            const counts = await hardwareController.getParkingCounts();
-            hardwareController.sendLcdMessage(1, [
-                "== AI NHAN DIEN ==",
-                `BS: ${event.plateNumber}`,
-                "MOI QUET THE RFID!",
-                `TRONG: ${counts.available}/${counts.total} CHO`,
-            ]);
             return { id: created.id, duplicate: false };
         }
         const [existing] = await ctx.db
             .select({ id: plateDetections.id })
             .from(plateDetections)
             .where(eq(plateDetections.externalEventId, event.eventId));
-        return { id: existing!.id, duplicate: true };
+        return { id: existing?.id ?? event.eventId, duplicate: true };
     }),
+
     verify: operatorProcedure
         .input(
             z.object({

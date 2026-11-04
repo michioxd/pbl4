@@ -34,7 +34,7 @@ export function SessionsPage({ canWrite, history = false }: { canWrite: boolean;
     const [page, setPage] = useState(1);
     const [createOpen, setCreateOpen] = useState(false);
     const [plate, setPlate] = useState("");
-    const [type, setType] = useState<"CAR" | "MOTORBIKE" | "TRUCK" | "BUS" | "OTHER">("MOTORBIKE");
+    const [type, setType] = useState<"CAR" | "MOTORBIKE" | "TRUCK" | "BUS" | "OTHER">("CAR");
     const [gateId, setGateId] = useState("");
     const [spaceId, setSpaceId] = useState("");
     const [selectedId, setSelectedId] = useState<string>();
@@ -79,7 +79,7 @@ export function SessionsPage({ canWrite, history = false }: { canWrite: boolean;
                 licensePlate: plate,
                 vehicleType: type,
                 entryGateId: gateId,
-                spaceId,
+                spaceId: spaceId || undefined,
             }),
         onSuccess: async () => {
             setCreateOpen(false);
@@ -94,7 +94,7 @@ export function SessionsPage({ canWrite, history = false }: { canWrite: boolean;
                 return api.sessions.pay.mutate({
                     sessionId: selectedId,
                     amountVnd: selected?.finalFeeVnd ?? quote.data?.feeVnd ?? 0,
-                    method: "SIMULATED",
+                    method: "CASH",
                 });
             return api.sessions.complete.mutate({ sessionId: selectedId });
         },
@@ -109,7 +109,7 @@ export function SessionsPage({ canWrite, history = false }: { canWrite: boolean;
             description={
                 history
                     ? "Tra cứu phiên đỗ, thời điểm vào/ra và trạng thái thanh toán."
-                    : "Ghi nhận xe vào, tính phí và thanh toán mô phỏng."
+                    : "Quản lý phiên đỗ xe khách vãng lai, tính phí và thanh toán."
             }
             action={
                 !history &&
@@ -127,12 +127,6 @@ export function SessionsPage({ canWrite, history = false }: { canWrite: boolean;
                 )
             }
         >
-            {!history && (
-                <Alert severity="info">
-                    Thanh toán trong môi trường này là mô phỏng, không chuyển tiền thật. Điều khiển cổng không được tự
-                    động thực hiện từ nhận diện AI.
-                </Alert>
-            )}
             <Stack direction={{ xs: "column", md: "row" }} spacing={2}>
                 {!history && (
                     <TextField
@@ -307,7 +301,7 @@ export function SessionsPage({ canWrite, history = false }: { canWrite: boolean;
                                 value={type}
                                 onChange={(e) => setType(e.target.value as typeof type)}
                             >
-                                {["MOTORBIKE", "CAR", "TRUCK", "BUS", "OTHER"].map((t) => (
+                                {["CAR", "MOTORBIKE", "TRUCK", "BUS", "OTHER"].map((t) => (
                                     <MenuItem key={t} value={t}>
                                         {labels[t]}
                                     </MenuItem>
@@ -329,30 +323,26 @@ export function SessionsPage({ canWrite, history = false }: { canWrite: boolean;
                                     ))}
                             </TextField>
                             <TextField
-                                required
                                 select
-                                label="Chỗ đỗ trống"
+                                label="Chỗ đỗ (Tùy chọn - Tự động theo cảm biến)"
                                 value={spaceId}
                                 onChange={(e) => setSpaceId(e.target.value)}
                             >
+                                <MenuItem value="">Không chỉ định (Cảm biến tự nhận)</MenuItem>
                                 {parking.data?.spaces
-                                    .filter((s) => s.status === "AVAILABLE" && s.vehicleType === type)
+                                    .filter((s) => s.status === "AVAILABLE")
                                     .map((s) => (
                                         <MenuItem key={s.id} value={s.id}>
                                             {s.code}
                                         </MenuItem>
                                     ))}
                             </TextField>
-                            {parking.data &&
-                                !parking.data.spaces.some(
-                                    (s) => s.status === "AVAILABLE" && s.vehicleType === type,
-                                ) && <Alert severity="warning">Không có chỗ trống phù hợp loại xe.</Alert>}
                             {create.error && <Alert severity="error">{create.error.message}</Alert>}
                         </Stack>
                     </DialogContent>
                     <DialogActions>
                         <Button onClick={() => setCreateOpen(false)}>Hủy</Button>
-                        <Button type="submit" variant="contained" disabled={create.isPending || !spaceId || !gateId}>
+                        <Button type="submit" variant="contained" disabled={create.isPending || !gateId || !plate.trim()}>
                             Ghi nhận xe vào
                         </Button>
                     </DialogActions>
@@ -371,7 +361,7 @@ export function SessionsPage({ canWrite, history = false }: { canWrite: boolean;
                     {action === "exit"
                         ? "Xác nhận bằng chứng xe ra"
                         : action === "pay"
-                          ? "Xác nhận thanh toán mô phỏng"
+                          ? "Xác nhận thanh toán"
                           : action === "complete"
                             ? "Xác nhận xe đã ra khỏi bãi"
                             : "Chi tiết phiên đỗ xe"}

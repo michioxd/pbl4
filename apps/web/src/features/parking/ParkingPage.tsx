@@ -60,7 +60,7 @@ export function ParkingPage({ canEdit = false }: { canEdit?: boolean }) {
     return (
         <Page
             title="Bãi đỗ xe"
-            description="Các chỗ đỗ tự sắp xếp theo khu vực. Chỉ quản trị viên được quản lý khu vực và chỗ đỗ."
+            description="Mô hình bãi đỗ xe thực tế (4 slot cảm biến hồng ngoại). Quản lý khu vực và chỗ đỗ trực tiếp."
             action={
                 canEdit && (
                     <Stack direction="row" spacing={1}>
@@ -154,7 +154,7 @@ export function ParkingPage({ canEdit = false }: { canEdit?: boolean }) {
                                                 size="small"
                                                 color="error"
                                                 startIcon={<DeleteIcon />}
-                                                disabled={parking.data.spaces.some((space) => space.zoneId === item.id)}
+                                                disabled={parking.data.zones.length <= 1}
                                                 onClick={() => {
                                                     deleteZone.reset();
                                                     setRemoveZoneId(item.id);
@@ -298,8 +298,7 @@ export function ParkingPage({ canEdit = false }: { canEdit?: boolean }) {
             <Dialog open={!!removeZoneId} onClose={deleteZone.isPending ? undefined : () => setRemoveZoneId(undefined)}>
                 <DialogTitle>Xóa khu vực?</DialogTitle>
                 <DialogContent>
-                    Khu vực {parking.data?.zones.find((item) => item.id === removeZoneId)?.name} sẽ bị xóa. Chỉ có thể
-                    xóa khu vực không còn chỗ đỗ.
+                    Khu vực {parking.data?.zones.find((item) => item.id === removeZoneId)?.name} và các chỗ đỗ bên trong khu vực này sẽ bị xóa khỏi bãi.
                     {deleteZone.error && (
                         <Alert severity="error" sx={{ mt: 2 }}>
                             {deleteZone.error.message}

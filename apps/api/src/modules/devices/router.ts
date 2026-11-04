@@ -3,11 +3,47 @@ import { eq, ilike, count, desc, and } from "drizzle-orm";
 import { TRPCError } from "@trpc/server";
 import { router, protectedProcedure, operatorProcedure } from "../../trpc/trpc.ts";
 import { devices, deviceCommands, deviceEvents } from "../../db/schema/index.ts";
-import { deviceGateway, deviceCapabilitySchema } from "../../integrations/devices/gateway.ts";
+import {
+    deviceGateway,
+    deviceCapabilitySchema,
+    subscribeDeviceUpdates,
+    type DeviceRealtimeUpdate,
+} from "../../integrations/devices/gateway.ts";
 import { hardwareController } from "../../integrations/devices/hardware-controller.ts";
 import { audit } from "../audit.ts";
+import { config } from "../../config.ts";
+
+const reportedSlotSchema = z.object({
+    id: z.string(),
+    sensorId: z.string(),
+    occupied: z.boolean().optional(),
+});
 
 export const devicesRouter = router({
+    onUpdate: protectedProcedure.subscription(async function* ({ signal }) {
+        const abortSignal = signal ?? new AbortController().signal;
+        const queue: DeviceRealtimeUpdate[] = [];
+        let wake: (() => void) | undefined;
+        const unsubscribe = subscribeDeviceUpdates((update) => {
+            queue.push(update);
+            wake?.();
+        });
+        const onAbort = () => wake?.();
+        abortSignal.addEventListener("abort", onAbort, { once: true });
+        try {
+            while (!abortSignal.aborted) {
+                if (queue.length === 0) await new Promise<void>((resolve) => (wake = resolve));
+                while (queue.length > 0) {
+                    const update = queue.shift();
+                    if (update) yield update;
+                }
+            }
+        } finally {
+            abortSignal.removeEventListener("abort", onAbort);
+            unsubscribe();
+        }
+    }),
+
     list: protectedProcedure
         .input(
             z.object({
@@ -32,19 +68,45 @@ export const devicesRouter = router({
                 ctx.db.select({ total: count() }).from(devices).where(where),
             ]);
             return {
-                items,
+                items: items.map((device) => ({
+                    ...device,
+                    reportedSlots:
+                        z.object({ slots: z.array(reportedSlotSchema) }).safeParse(device.metadata).data?.slots ?? [],
+                })),
                 total: Number(totals[0]?.total ?? 0),
+                mode: config.integrationMode,
                 live: hardwareController.getLiveState(),
             };
         }),
 
     liveState: protectedProcedure.query(async () => {
+        await hardwareController.syncSlotSensorsFromDb().catch(() => {});
         const counts = await hardwareController.getParkingCounts();
         return {
             ...hardwareController.getLiveState(),
             counts,
         };
     }),
+
+    updateSlotSensor: operatorProcedure
+        .input(
+            z.object({
+                slotIndex: z.number().int().min(1).max(4),
+                occupied: z.boolean().optional(),
+                distanceCm: z.number().optional(),
+                forceConfirm: z.boolean().default(false),
+            }),
+        )
+        .mutation(async ({ input }) => {
+            await hardwareController.handleSlotSensorMqtt({
+                slot: input.slotIndex,
+                occupied: input.occupied,
+                distanceCm: input.distanceCm,
+                forceConfirm: input.forceConfirm,
+                source: "OPERATOR_SENSOR",
+            });
+            return hardwareController.getLiveState().slotSensors[input.slotIndex - 1];
+        }),
 
     history: protectedProcedure
         .input(z.object({ deviceId: z.string().uuid(), page: z.number().int().positive().default(1) }))
@@ -67,7 +129,7 @@ export const devicesRouter = router({
             return {
                 commands,
                 events,
-                mode: "mqtt" as const,
+                mode: config.integrationMode,
                 live: hardwareController.getLiveState(),
             };
         }),
@@ -115,15 +177,26 @@ export const devicesRouter = router({
             await ctx.db.transaction(async (tx) => {
                 await tx
                     .update(deviceCommands)
-                    .set({ status, sentAt: new Date(), completedAt: new Date(), result: { ...result, mode: "mqtt" } })
+                    .set({
+                        status,
+                        sentAt: new Date(),
+                        completedAt: new Date(),
+                        result: { ...result, mode: config.integrationMode },
+                    })
                     .where(eq(deviceCommands.id, id));
                 await tx.insert(deviceEvents).values({
                     deviceId: device.id,
-                    eventType: "MQTT_COMMAND",
+                    eventType: config.integrationMode === "mqtt" ? "DEVICE_COMMAND" : "SIMULATED_COMMAND",
                     payload: { command: input.command, payload: input.payload, status, message: result.message },
                 });
             });
-            await audit(ctx, "device.command", "device", device.id, `Điều khiển phần cứng MQTT: ${input.command}`);
-            return { commandId: row!.id, status, message: result.message, mode: "mqtt" as const };
+            await audit(
+                ctx,
+                "device.command",
+                "device",
+                device.id,
+                config.integrationMode === "mqtt" ? "Điều khiển thiết bị qua MQTT" : "Điều khiển phần cứng",
+            );
+            return { commandId: row!.id, status, message: result.message, mode: config.integrationMode };
         }),
 });

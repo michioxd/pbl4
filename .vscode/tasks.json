@@ -14,6 +14,39 @@
 			"isBackground": true,
 			"problemMatcher": [],
 			"group": "test"
+		},
+		{
+			"label": "Camera relay: build",
+			"type": "shell",
+			"command": "cargo",
+			"args": [
+				"build",
+				"--manifest-path",
+				"apps\\camera\\Cargo.toml"
+			],
+			"isBackground": false,
+			"problemMatcher": [
+				"$rustc"
+			],
+			"group": "build"
+		},
+		{
+			"label": "Plate detector: CUDA",
+			"type": "shell",
+			"command": "uv",
+			"args": [
+				"run",
+				"--directory",
+				"apps\\license-plate-detector",
+				"--env-file",
+				".env",
+				"--extra",
+				"cuda",
+				"detector.py"
+			],
+			"isBackground": true,
+			"problemMatcher": [],
+			"group": "test"
 		}
 	]
 }

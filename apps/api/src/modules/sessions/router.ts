@@ -18,6 +18,7 @@ import { hardwareController } from "../../integrations/devices/hardware-controll
 import { calculateFeeVnd, type PricingSnapshot } from "./pricing.ts";
 import { assertValidTransition, sessionStatusSchema } from "./state-machine.ts";
 import { manualSessionProcedures } from "./manual-exit.ts";
+import { handleRfidScan } from "./rfid-service.ts";
 
 const vehicleTypeSchema = z.enum(["CAR", "MOTORBIKE", "TRUCK", "BUS", "OTHER"]);
 const notFound = () => new TRPCError({ code: "NOT_FOUND", message: "Không tìm thấy phiên đỗ xe" });
@@ -79,8 +80,23 @@ export const sessionsRouter = router({
                     .offset((input.page - 1) * 20),
                 ctx.db.select({ total: count() }).from(parkingSessions).where(where),
             ]);
-            const paymentRows = items.length ? await ctx.db.select({ sessionId: payments.sessionId, status: payments.status }).from(payments).where(sql`${payments.sessionId} IN (${sql.join(items.map(item => sql`${item.id}`), sql`, `)})`) : [];
-            return { items: items.map(item => ({ ...item, paymentStatus: paymentRows.some(payment => payment.sessionId === item.id && payment.status === "PAID") ? "PAID" as const : "UNPAID" as const })), total: Number(totals[0]?.total ?? 0) };
+            const paymentRows = items.length
+                ? await ctx.db
+                      .select({ sessionId: payments.sessionId, status: payments.status })
+                      .from(payments)
+                      .where(sql`${payments.sessionId} IN (${sql.join(items.map((item) => sql`${item.id}`), sql`, `)})`)
+                : [];
+            return {
+                items: items.map((item) => ({
+                    ...item,
+                    paymentStatus: paymentRows.some(
+                        (payment) => payment.sessionId === item.id && payment.status === "PAID",
+                    )
+                        ? ("PAID" as const)
+                        : ("UNPAID" as const),
+                })),
+                total: Number(totals[0]?.total ?? 0),
+            };
         }),
 
     get: protectedProcedure.input(z.object({ sessionId: z.string().uuid() })).query(async ({ ctx, input }) => {
@@ -123,7 +139,7 @@ export const sessionsRouter = router({
                 licensePlate: z.string().trim().min(1).max(20),
                 vehicleType: vehicleTypeSchema,
                 entryGateId: z.string().uuid(),
-                spaceId: z.string().uuid(),
+                spaceId: z.string().uuid().optional(),
                 entryDetectionId: z.string().uuid().optional(),
             }),
         )
@@ -132,29 +148,32 @@ export const sessionsRouter = router({
             if (!licensePlate) throw badRequest("Biển số xe không hợp lệ");
             try {
                 return await ctx.db.transaction(async (tx) => {
-                    await tx.execute(sql`select id from parking_spaces where id = ${input.spaceId} for update`);
-                    const [place] = await tx
-                        .select({ space: parkingSpaces, lotId: parkingZones.lotId })
-                        .from(parkingSpaces)
-                        .innerJoin(parkingZones, eq(parkingSpaces.zoneId, parkingZones.id))
-                        .where(eq(parkingSpaces.id, input.spaceId))
-                        .limit(1);
-                    if (!place) throw badRequest("Vị trí đỗ xe không tồn tại");
-                    if (place.space.status !== "AVAILABLE")
-                        throw new TRPCError({ code: "CONFLICT", message: "Vị trí đỗ xe không còn trống" });
-                    if (place.space.vehicleType !== input.vehicleType)
-                        throw badRequest("Loại xe không phù hợp với vị trí đỗ");
-
                     const [gate] = await tx.select().from(gates).where(eq(gates.id, input.entryGateId)).limit(1);
-                    if (!gate || !gate.isActive || gate.lotId !== place.lotId || !["ENTRY", "BOTH"].includes(gate.type))
+                    if (!gate || !gate.isActive || !["ENTRY", "BOTH"].includes(gate.type))
                         throw badRequest("Cổng vào không hợp lệ cho bãi đỗ này");
+
+                    let selectedSpaceId: string | undefined;
+                    if (input.spaceId) {
+                        await tx.execute(sql`select id from parking_spaces where id = ${input.spaceId} for update`);
+                        const [place] = await tx
+                            .select({ space: parkingSpaces, lotId: parkingZones.lotId })
+                            .from(parkingSpaces)
+                            .innerJoin(parkingZones, eq(parkingSpaces.zoneId, parkingZones.id))
+                            .where(eq(parkingSpaces.id, input.spaceId))
+                            .limit(1);
+                        if (!place) throw badRequest("Vị trí đỗ xe không tồn tại");
+                        if (place.space.status !== "AVAILABLE")
+                            throw new TRPCError({ code: "CONFLICT", message: "Vị trí đỗ xe không còn trống" });
+                        selectedSpaceId = place.space.id;
+                    }
+
                     const [vehicle] = await tx
                         .select()
                         .from(vehicles)
                         .where(eq(vehicles.normalizedPlate, licensePlate))
                         .limit(1);
-                    if (vehicle && (vehicle.status !== "ACTIVE" || vehicle.vehicleType !== input.vehicleType))
-                        throw badRequest("Thông tin loại xe hoặc trạng thái xe đã đăng ký không hợp lệ");
+                    if (vehicle && vehicle.status !== "ACTIVE")
+                        throw badRequest("Trạng thái xe đã đăng ký không hợp lệ");
                     if (input.entryDetectionId) {
                         const [evidence] = await tx
                             .select()
@@ -173,41 +192,51 @@ export const sessionsRouter = router({
                         .from(pricingRules)
                         .where(
                             and(
-                                eq(pricingRules.lotId, place.lotId),
+                                eq(pricingRules.lotId, gate.lotId),
                                 eq(pricingRules.vehicleType, input.vehicleType),
                                 eq(pricingRules.isActive, true),
                             ),
                         )
                         .orderBy(desc(pricingRules.updatedAt))
                         .limit(1);
-                    if (!rule) throw badRequest("Chưa cấu hình bảng giá cho loại xe này");
+                    const fallbackRule =
+                        rule ??
+                        (
+                            await tx
+                                .select()
+                                .from(pricingRules)
+                                .where(and(eq(pricingRules.lotId, gate.lotId), eq(pricingRules.isActive, true)))
+                                .limit(1)
+                        )[0];
+                    if (!fallbackRule) throw badRequest("Chưa cấu hình bảng giá cho loại xe này");
                     const [row] = await tx
                         .insert(parkingSessions)
                         .values({
-                            lotId: place.lotId,
+                            lotId: gate.lotId,
                             vehicleId: vehicle?.id,
                             licensePlate,
                             vehicleType: input.vehicleType,
                             entryGateId: gate.id,
-                            spaceId: place.space.id,
+                            spaceId: selectedSpaceId,
                             entryDetectionId: input.entryDetectionId,
-                            pricingRuleId: rule.id,
-                            pricingSnapshot: snapshotOf(rule),
+                            pricingRuleId: fallbackRule.id,
+                            pricingSnapshot: snapshotOf(fallbackRule),
                             createdBy: ctx.user.id,
                         })
                         .returning({ id: parkingSessions.id });
-                    await tx
-                        .update(parkingSpaces)
-                        .set({ status: "OCCUPIED", updatedAt: new Date() })
-                        .where(eq(parkingSpaces.id, place.space.id));
+                    if (selectedSpaceId) {
+                        await tx
+                            .update(parkingSpaces)
+                            .set({ status: "OCCUPIED", updatedAt: new Date() })
+                            .where(eq(parkingSpaces.id, selectedSpaceId));
+                    }
                     await tx.insert(auditLogs).values(auditValues(ctx.user, "SESSION_CREATED", row!.id));
                     setTimeout(async () => {
-                        const counts = await hardwareController.getParkingCounts();
                         hardwareController.sendLcdMessage(1, [
-                            "== XE VAO HOP LE ==",
-                            `BS: ${licensePlate}`,
-                            `VI TRI DO: ${place.space.code}`,
-                            `TRONG: ${counts.available}/${counts.total} CHO`,
+                            "Quet the thanh cong",
+                            `Xe BS: ${licensePlate}`,
+                            "Moi xe vao bai",
+                            "",
                         ]);
                         await hardwareController.sendBarrierCommand("ENTRY", "OPEN", 6000);
                     }, 10);
@@ -218,10 +247,28 @@ export const sessionsRouter = router({
                 if ((error as { code?: string }).code === "23505")
                     throw new TRPCError({
                         code: "CONFLICT",
-                        message: "Xe đã có phiên hoạt động hoặc vị trí đã được sử dụng",
+                        message: "Xe đã có phiên hoạt động trong bãi",
                     });
                 throw error;
             }
+        }),
+
+    rfidProcess: operatorProcedure
+        .input(
+            z.object({
+                uid: z.string().trim().min(1).max(64),
+                gateId: z.string().uuid(),
+                direction: z.enum(["ENTRY", "EXIT"]),
+            }),
+        )
+        .mutation(async ({ ctx, input }) => {
+            return await handleRfidScan({
+                uid: input.uid,
+                gateId: input.gateId,
+                direction: input.direction,
+                dbClient: ctx.db,
+                userId: ctx.user.id,
+            });
         }),
 
     quote: protectedProcedure.input(z.object({ sessionId: z.string().uuid() })).query(async ({ ctx, input }) => {
@@ -338,8 +385,12 @@ export const sessionsRouter = router({
             if (!session) throw notFound();
             if (!["AWAITING_PAYMENT", "COMPLETED"].includes(session.status) || session.finalFeeVnd === null)
                 throw badRequest("Phiên đỗ xe chưa sẵn sàng thanh toán");
-            const [alreadyPaid] = await ctx.db.select({id:payments.id}).from(payments).where(and(eq(payments.sessionId,session.id),eq(payments.status,"PAID"))).limit(1);
-            if(alreadyPaid) return {paymentId:alreadyPaid.id};
+            const [alreadyPaid] = await ctx.db
+                .select({ id: payments.id })
+                .from(payments)
+                .where(and(eq(payments.sessionId, session.id), eq(payments.status, "PAID")))
+                .limit(1);
+            if (alreadyPaid) return { paymentId: alreadyPaid.id };
             if (input.amountVnd !== undefined && input.amountVnd !== session.finalFeeVnd)
                 throw badRequest("Số tiền thanh toán không khớp với phí do hệ thống tính");
             const result =
@@ -368,14 +419,40 @@ export const sessionsRouter = router({
                     .limit(1);
                 if (!locked || locked.status !== session.status || locked.finalFeeVnd !== session.finalFeeVnd)
                     throw new TRPCError({ code: "CONFLICT", message: "Phiên đỗ xe đã thay đổi, vui lòng thử lại" });
-                const [paid] = await tx.select({id:payments.id}).from(payments).where(and(eq(payments.sessionId,session.id),eq(payments.status,"PAID"))).limit(1);
-                if(paid) return {paymentId:paid.id};
-                const [pending] = await tx.select({id:payments.id}).from(payments).where(and(eq(payments.sessionId,session.id),eq(payments.status,"PENDING"))).limit(1);
-                const values = {amountVnd:locked.finalFeeVnd!,method:input.method,status:"PAID" as const,providerRef:result.providerRef,processedBy:ctx.user.id,processedAt:new Date()};
+                const [paid] = await tx
+                    .select({ id: payments.id })
+                    .from(payments)
+                    .where(and(eq(payments.sessionId, session.id), eq(payments.status, "PAID")))
+                    .limit(1);
+                if (paid) return { paymentId: paid.id };
+                const [pending] = await tx
+                    .select({ id: payments.id })
+                    .from(payments)
+                    .where(and(eq(payments.sessionId, session.id), eq(payments.status, "PENDING")))
+                    .limit(1);
+                const values = {
+                    amountVnd: locked.finalFeeVnd!,
+                    method: input.method,
+                    status: "PAID" as const,
+                    providerRef: result.providerRef,
+                    processedBy: ctx.user.id,
+                    processedAt: new Date(),
+                };
                 const [payment] = pending
-                    ? await tx.update(payments).set(values).where(eq(payments.id,pending.id)).returning({id:payments.id})
-                    : await tx.insert(payments).values({...values,sessionId:session.id,idempotencyKey}).returning({id:payments.id});
-                if(locked.status!=="COMPLETED") await tx.update(parkingSessions).set({status:"PAID",updatedAt:new Date()}).where(eq(parkingSessions.id,session.id));
+                    ? await tx
+                          .update(payments)
+                          .set(values)
+                          .where(eq(payments.id, pending.id))
+                          .returning({ id: payments.id })
+                    : await tx
+                          .insert(payments)
+                          .values({ ...values, sessionId: session.id, idempotencyKey })
+                          .returning({ id: payments.id });
+                if (locked.status !== "COMPLETED")
+                    await tx
+                        .update(parkingSessions)
+                        .set({ status: "PAID", updatedAt: new Date() })
+                        .where(eq(parkingSessions.id, session.id));
                 await tx.insert(auditLogs).values(auditValues(ctx.user, "SESSION_PAID", session.id));
                 return { paymentId: payment!.id };
             });
@@ -413,20 +490,14 @@ export const sessionsRouter = router({
                     .where(and(eq(parkingSpaces.id, session.spaceId), eq(parkingSpaces.status, "OCCUPIED")));
             await tx.insert(auditLogs).values(auditValues(ctx.user, "SESSION_COMPLETED", session.id));
             setTimeout(async () => {
-                const counts = await hardwareController.getParkingCounts();
+                const feeStr = `${(session.finalFeeVnd ?? 0).toLocaleString("vi-VN")} đ`;
                 hardwareController.sendLcdMessage(2, [
-                    "== XE RA HOP LE ==",
+                    `Chi phi: ${feeStr}`,
+                    "Chuc thuong lo",
+                    "binh an",
                     `BS: ${session.licensePlate}`,
-                    `PHI: ${(session.finalFeeVnd ?? 0).toLocaleString("en-US")} VND`,
-                    "CHUC THUONG LO!",
                 ]);
                 await hardwareController.sendBarrierCommand("EXIT", "OPEN", 6000);
-                hardwareController.sendLcdMessage(1, [
-                    "=== CONG VAO AI ===",
-                    `CHO TRONG: ${counts.available}/${counts.total}`,
-                    `OTO: ${counts.availableCar} | XE MAY: ${counts.availableBike}`,
-                    "MOI QUET THE RFID...",
-                ]);
             }, 10);
             return { ok: true };
         }),

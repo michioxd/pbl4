@@ -1,5 +1,5 @@
 import { z } from "zod";
-import { eq, sql } from "drizzle-orm";
+import { and, eq, sql } from "drizzle-orm";
 import { router, protectedProcedure, adminProcedure } from "../../trpc/trpc.ts";
 import { parkingLots, parkingZones, parkingSpaces, pricingRules } from "../../db/schema/index.ts";
 import { TRPCError } from "@trpc/server";
@@ -58,15 +58,43 @@ export const parkingRouter = router({
             await audit(ctx, "parking.save", "parking_lot", site.id);
             return { id: site.id };
         }),
-    addSpace: adminProcedure.input(z.object({zoneId:z.string().uuid(),code:z.string().trim().min(1).max(32),vehicleType:z.enum(["CAR","MOTORBIKE","TRUCK","BUS","OTHER"])})).mutation(({ctx,input}) => addSpace(ctx,input)),
-    removeSpace: adminProcedure.input(z.object({id:z.string().uuid()})).mutation(({ctx,input}) => removeSpace(ctx,input.id)),
 
-    saveZone: adminProcedure.input(z.object({ id: z.string().uuid().optional(), name: z.string().trim().min(1).max(64), floor: z.number().int().min(-20).max(200) })).mutation(({ ctx, input }) => saveZone(ctx, input)),
-    removeZone: adminProcedure.input(z.object({ id: z.string().uuid() })).mutation(({ ctx, input }) => removeZone(ctx, input.id)),
+    addSpace: adminProcedure
+        .input(
+            z.object({
+                zoneId: z.string().uuid(),
+                code: z.string().trim().min(1).max(32),
+                vehicleType: z.enum(["CAR", "MOTORBIKE", "TRUCK", "BUS", "OTHER"]),
+            }),
+        )
+        .mutation(({ ctx, input }) => addSpace(ctx, input)),
+
+    removeSpace: adminProcedure
+        .input(z.object({ id: z.string().uuid() }))
+        .mutation(({ ctx, input }) => removeSpace(ctx, input.id)),
+
+    saveZone: adminProcedure
+        .input(
+            z.object({
+                id: z.string().uuid().optional(),
+                name: z.string().trim().min(1).max(64),
+                floor: z.number().int().min(-20).max(200),
+            }),
+        )
+        .mutation(({ ctx, input }) => saveZone(ctx, input)),
+
+    removeZone: adminProcedure
+        .input(z.object({ id: z.string().uuid() }))
+        .mutation(({ ctx, input }) => removeZone(ctx, input.id)),
 
     pricingRules: protectedProcedure.query(async ({ ctx }) => {
         const [site] = await ctx.db.select({ id: parkingLots.id }).from(parkingLots).limit(1);
-        return site ? ctx.db.select().from(pricingRules).where(eq(pricingRules.lotId, site.id)) : [];
+        return site
+            ? ctx.db
+                  .select()
+                  .from(pricingRules)
+                  .where(and(eq(pricingRules.lotId, site.id), eq(pricingRules.isActive, true)))
+            : [];
     }),
 
     savePricingRule: adminProcedure
@@ -101,5 +129,17 @@ export const parkingRouter = router({
             });
             await audit(ctx, "pricing.save", "pricing_rule", row!.id);
             return { id: row!.id };
+        }),
+
+    removePricingRule: adminProcedure
+        .input(z.object({ id: z.string().uuid() }))
+        .mutation(async ({ ctx, input }) => {
+            const [deleted] = await ctx.db
+                .delete(pricingRules)
+                .where(eq(pricingRules.id, input.id))
+                .returning({ id: pricingRules.id, name: pricingRules.name });
+            if (!deleted) throw new TRPCError({ code: "NOT_FOUND", message: "Không tìm thấy biểu phí cần xóa" });
+            await audit(ctx, "pricing.remove", "pricing_rule", deleted.id, `Xóa biểu phí ${deleted.name}`);
+            return { ok: true, id: deleted.id };
         }),
 });

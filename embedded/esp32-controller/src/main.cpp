@@ -1,0 +1,866 @@
+/*
+ * ============================================================================
+ * HỆ THỐNG BÃI ĐỖ XE THÔNG MINH AI (PBL4-MIX)
+ * FIRMWARE BỘ ĐIỀU KHIỂN TRUNG TÂM ESP32 THỨ 2 (GIAO THỨC MQTT)
+ * ============================================================================
+ *
+ * 1. SƠ ĐỒ ĐẤU NỐI CHÂN (PINOUT CHUẨN THEO BẢNG THIẾT KẾ):
+ * ----------------------------------------------------------------------------
+ * [A] MÀN HÌNH LCD 2004 #1 (CỔNG VÀO - I2C 0x27):
+ *     - GND  ---> GND chung
+ *     - VCC  ---> 5V (Chân VIN trên ESP32 hoặc nguồn 5V ngoài)
+ *     - SDA  ---> GPIO 21
+ *     - SCL  ---> GPIO 22
+ *
+ * [B] MÀN HÌNH LCD 2004 #2 (CỔNG RA - I2C 0x26):
+ *     - GND  ---> GND chung
+ *     - VCC  ---> 5V
+ *     - SDA  ---> GPIO 21 (Mắc song song chung đường SDA với LCD #1)
+ *     - SCL  ---> GPIO 22 (Mắc song song chung đường SCL với LCD #1)
+ *     * LƯU Ý: Hàn nối 2 điểm đồng tại chân A0 trên module I2C của LCD #2
+ *              để đổi địa chỉ từ 0x27 sang 0x26.
+ *
+ * [C] ĐỘNG CƠ SERVO BARRIER (SG90 / MG996R):
+ *     - Servo 1 (Barrier Cổng Vào) : Dây tín hiệu (Cam/Vàng) ---> GPIO 13
+ *     - Servo 2 (Barrier Cổng Ra)  : Dây tín hiệu (Cam/Vàng) ---> GPIO 14
+ *     - VCC (Đỏ)                   : Nguồn 5V ngoài (Khuyên dùng nguồn rời >= 2A)
+ *     - GND (Nâu/Đen)              : Nối chung với GND của ESP32
+ *
+ * [D] CẢM BIẾN HỒNG NGOẠI (IR SENSOR - ACTIVE LOW):
+ *     - IR 1 (Kích hoạt Cổng Vào)  : OUT ---> GPIO 34 (Bắt buộc theo sơ đồ)
+ *     - IR 2 (An toàn Cổng Vào)    : OUT ---> GPIO 35 (Tùy chọn - chống hạ cần vào xe)
+ *     - IR 3 (Kích hoạt Cổng Ra)   : OUT ---> GPIO 32 (Tùy chọn)
+ *     - IR 4 (An toàn Cổng Ra)     : OUT ---> GPIO 33 (Tùy chọn)
+ *
+ * [E] ĐẦU ĐỌC THẺ TỪ RFID RC522 (GIAO TIẾP SPI):
+ *     - SDA (SS) ---> GPIO 5
+ *     - SCK      ---> GPIO 18
+ *     - MOSI     ---> GPIO 23
+ *     - MISO     ---> GPIO 19
+ *     - RST      ---> GPIO 27
+ *     - GND      ---> GND chung
+ *     - 3.3V     ---> Chân 3V3 trên ESP32 (TUYỆT ĐỐI KHÔNG CẤP 5V CHO RC522!)
+ *
+ * 2. THƯ VIỆN CẦN CÀI TRONG ARDUINO IDE (Sketch -> Include Library -> Manage Libraries):
+ *     - MQTT and JSON use ESP32 platform libraries (ESP-MQTT / cJSON).
+ *     - "MFRC522" by GithubCommunity
+ *     - "LiquidCrystal I2C" by Frank de Brabander
+ *     - "ESP32Servo" by Kevin Harrington, John K. Bennett
+ * ============================================================================
+ */
+
+#include <WiFi.h>
+#include <Wire.h>
+#include <SPI.h>
+#include <MFRC522.h>
+#include <LiquidCrystal_I2C.h>
+#include <ESP32Servo.h>
+#include <Preferences.h>
+#include <mqtt_client.h>
+#include <cJSON.h>
+#include <driver/gpio.h>
+#include <time.h>
+#include <assert.h>
+#include "config.h"
+
+constexpr const char *FIRMWARE_VERSION = "3.0.0";
+constexpr size_t MAX_COMMAND_BYTES = 2048;
+constexpr size_t CACHE_SIZE = 32;
+struct Slot
+{
+  const char *id;
+  int pin;
+  bool occupied = false;
+  bool candidate = false;
+  uint32_t since = 0;
+};
+Slot slots[] = {PARKING_SLOTS};
+struct Barrier
+{
+  const char *type;
+  int servoPin, openPin, closedPin, obstaclePin;
+  Servo servo;
+  const char *status = "UNKNOWN";
+  bool moving = false, targetOpen = false;
+  uint32_t started = 0;
+  int command = -1;
+};
+Barrier barriers[] = {
+    {"ENTRY", 13, ENTRY_OPEN_LIMIT_PIN, ENTRY_CLOSED_LIMIT_PIN, ENTRY_OBSTACLE_PIN},
+    {"EXIT", 14, EXIT_OPEN_LIMIT_PIN, EXIT_CLOSED_LIMIT_PIN, EXIT_OBSTACLE_PIN}};
+struct Result
+{
+  char id[37] = {}, status[10] = {}, message[96] = {};
+  int64_t expires = 0;
+};
+Result results[CACHE_SIZE];
+Preferences preferences;
+LiquidCrystal_I2C lcdEntry(0x27, 20, 4), lcdExit(0x26, 20, 4);
+MFRC522 rfid(5, 27);
+esp_mqtt_client_handle_t mqtt = nullptr;
+QueueHandle_t commands;
+EventGroupHandle_t connection;
+constexpr EventBits_t CONNECTED = BIT0, ANNOUNCE = BIT1;
+char deviceId[37];
+String baseTopic;
+bool stateDirty = true;
+uint32_t displayStarted = 0, displayDuration = 0, beepSince = 0;
+unsigned beepRemaining = 0, beepDuration = 0;
+bool beepOn = false;
+int beepCommand = -1;
+String lastCard;
+uint32_t lastCardAt = 0, lastStateAt = 0;
+
+const char *stringValue(const cJSON *object, const char *key)
+{
+  const cJSON *value = cJSON_GetObjectItemCaseSensitive(object, key);
+  return cJSON_IsString(value) ? value->valuestring : nullptr;
+}
+bool uuid(const char *value)
+{
+  if (!value || strlen(value) != 36)
+    return false;
+  for (int i = 0; i < 36; ++i)
+  {
+    if (i == 8 || i == 13 || i == 18 || i == 23)
+    {
+      if (value[i] != '-')
+        return false;
+    }
+    else if (!isxdigit(static_cast<unsigned char>(value[i])))
+      return false;
+  }
+  return true;
+}
+int64_t nowMs()
+{
+  timeval tv;
+  gettimeofday(&tv, nullptr);
+  return int64_t(tv.tv_sec) * 1000 + tv.tv_usec / 1000;
+}
+int64_t parseExpiry(const char *text)
+{
+  if (!text || (strlen(text) != 24 && strlen(text) != 20))
+    return 0;
+  tm parsed = {};
+  char *end = strptime(text, "%Y-%m-%dT%H:%M:%S", &parsed);
+  if (!end)
+    return 0;
+  int ms = 0;
+  if (*end == '.')
+  {
+    for (int i = 1; i <= 3; ++i)
+    {
+      if (end[i] < '0' || end[i] > '9')
+        return 0;
+      ms = ms * 10 + end[i] - '0';
+    }
+    end += 4;
+  }
+  if (strcmp(end, "Z"))
+    return 0;
+  time_t seconds = mktime(&parsed);
+  tm normalized;
+  gmtime_r(&seconds, &normalized);
+  char roundtrip[21];
+  strftime(roundtrip, sizeof(roundtrip), "%Y-%m-%dT%H:%M:%S", &normalized);
+  if (strncmp(text, roundtrip, 19))
+    return 0;
+  return int64_t(seconds) * 1000 + ms;
+}
+String lcdText(const char *text)
+{
+  String output;
+  // ponytail: HD44780 has no Unicode font; map each non-ASCII code point to one '?'.
+  // Upgrade to a Unicode display/font to render these characters instead.
+  for (size_t i = 0; text && text[i] && output.length() < 16; ++i)
+  {
+    unsigned char c = text[i];
+    if ((c & 0xc0) == 0x80)
+      continue;
+    output += (c >= 32 && c < 127) ? char(c) : '?';
+  }
+  return output;
+}
+void printLine(LiquidCrystal_I2C &lcd, int row, const char *text)
+{
+  String line = lcdText(text);
+  while (line.length() < 20)
+    line += ' ';
+  lcd.setCursor(0, row);
+  lcd.print(line);
+}
+bool active(int pin) { return pin >= 0 && digitalRead(pin) == LOW; }
+bool safetyConfigured(const Barrier &b)
+{
+  return b.openPin >= 0 && b.closedPin >= 0 && b.obstaclePin >= 0 && EMERGENCY_STOP_PIN >= 0;
+}
+bool publish(const char *suffix, const char *payload, bool retained = false)
+{
+  if (!mqtt || !(xEventGroupGetBits(connection) & CONNECTED))
+    return false;
+  // Bound the native QoS 1 outbox rather than exhausting RAM during a broker outage.
+  if (esp_mqtt_client_get_outbox_size(mqtt) > 32768)
+  {
+    Serial.println("MQTT outbox full");
+    return false;
+  }
+  return esp_mqtt_client_enqueue(mqtt, (baseTopic + suffix).c_str(), payload, 0, 1, retained, true) >= 0;
+}
+bool publishJson(const char *suffix, cJSON *json, bool retained = false)
+{
+  char *text = cJSON_PrintUnformatted(json);
+  bool ok = text && publish(suffix, text, retained);
+  cJSON_free(text);
+  cJSON_Delete(json);
+  return ok;
+}
+cJSON *envelope()
+{
+  cJSON *json = cJSON_CreateObject();
+  cJSON_AddStringToObject(json, "deviceId", deviceId);
+  return json;
+}
+void addSlots(cJSON *json)
+{
+  cJSON *array = cJSON_AddArrayToObject(json, "slots");
+  for (const Slot &slot : slots)
+  {
+    if (!slot.id)
+      continue;
+    cJSON *item = cJSON_CreateObject();
+    cJSON_AddStringToObject(item, "id", slot.id);
+    String sensor = "gpio-" + String(slot.pin);
+    cJSON_AddStringToObject(item, "sensorId", sensor.c_str());
+    cJSON_AddBoolToObject(item, "occupied", slot.occupied);
+    cJSON_AddItemToArray(array, item);
+  }
+}
+void registration()
+{
+  cJSON *json = envelope();
+  cJSON_AddStringToObject(json, "firmwareVersion", FIRMWARE_VERSION);
+  addSlots(json);
+  cJSON_AddNumberToObject(json, "sensorCount", cJSON_GetArraySize(cJSON_GetObjectItem(json, "slots")));
+  cJSON *array = cJSON_AddArrayToObject(json, "barriers");
+  for (const Barrier &b : barriers)
+    cJSON_AddItemToArray(array, cJSON_CreateString(b.type));
+  cJSON_AddBoolToObject(cJSON_AddObjectToObject(json, "rfid"), "shared", true);
+  cJSON_AddStringToObject(cJSON_AddObjectToObject(json, "display"), "type", "LCD1602");
+  if (!publishJson("registration", json, true))
+    xEventGroupSetBits(connection, ANNOUNCE);
+}
+void state()
+{
+  cJSON *json = envelope();
+  cJSON_AddBoolToObject(json, "online", true);
+  cJSON_AddStringToObject(json, "firmwareVersion", FIRMWARE_VERSION);
+  addSlots(json);
+  cJSON *array = cJSON_AddArrayToObject(json, "barriers");
+  for (const Barrier &b : barriers)
+  {
+    cJSON *item = cJSON_CreateObject();
+    cJSON_AddStringToObject(item, "type", b.type);
+    cJSON_AddStringToObject(item, "status", b.status);
+    cJSON_AddItemToArray(array, item);
+  }
+  stateDirty = !publishJson("state", json, true);
+}
+void event(const char *type, cJSON *payload)
+{
+  // Events need real UTC; never invent a timestamp while SNTP is unsynchronized.
+  if (nowMs() < 1700000000000LL)
+  {
+    cJSON_Delete(payload);
+    Serial.println("Event skipped: clock unsynchronized");
+    return;
+  }
+  cJSON *json = envelope();
+  char id[37];
+  uint8_t bytes[16];
+  esp_fill_random(bytes, sizeof(bytes));
+  bytes[6] = (bytes[6] & 15) | 64;
+  bytes[8] = (bytes[8] & 63) | 128;
+  snprintf(id, sizeof(id), "%02x%02x%02x%02x-%02x%02x-%02x%02x-%02x%02x-%02x%02x%02x%02x%02x%02x",
+           bytes[0], bytes[1], bytes[2], bytes[3], bytes[4], bytes[5], bytes[6], bytes[7], bytes[8], bytes[9], bytes[10], bytes[11], bytes[12], bytes[13], bytes[14], bytes[15]);
+  cJSON_AddStringToObject(json, "eventId", id);
+  cJSON_AddStringToObject(json, "type", type);
+  time_t seconds = time(nullptr);
+  tm utc;
+  gmtime_r(&seconds, &utc);
+  char timestamp[25];
+  strftime(timestamp, sizeof(timestamp), "%Y-%m-%dT%H:%M:%S.000Z", &utc);
+  cJSON_AddStringToObject(json, "occurredAt", timestamp);
+  cJSON_AddItemToObject(json, "payload", payload);
+  if (!publishJson("events", json))
+    Serial.println("Event not queued (offline/outbox full)");
+}
+void ack(const Result &r)
+{
+  cJSON *json = envelope();
+  cJSON_AddStringToObject(json, "commandId", r.id);
+  cJSON_AddStringToObject(json, "status", r.status);
+  cJSON_AddStringToObject(json, "message", r.message);
+  if (!publishJson("command-ack", json))
+    Serial.println("ACK not queued; retry command to replay");
+}
+bool remember()
+{
+  return preferences.putBytes("results", results, sizeof(results)) == sizeof(results);
+}
+void finish(int index, const char *status, const char *message)
+{
+  Result &r = results[index];
+  strlcpy(r.status, status, sizeof(r.status));
+  strlcpy(r.message, message, sizeof(r.message));
+  if (!remember())
+  {
+    strlcpy(r.status, "ERROR", sizeof(r.status));
+    strlcpy(r.message, "Cannot persist command result", sizeof(r.message));
+  }
+  ack(r);
+}
+void barrierStatus(Barrier &b, const char *status)
+{
+  if (!strcmp(b.status, status))
+    return;
+  b.status = status;
+  stateDirty = true;
+  cJSON *payload = cJSON_CreateObject();
+  cJSON_AddStringToObject(payload, "barrier", b.type);
+  cJSON_AddStringToObject(payload, "status", status);
+  event("barrier.status", payload);
+}
+void pollBarriers()
+{
+  for (Barrier &b : barriers)
+  {
+    bool opened = active(b.openPin), closed = active(b.closedPin);
+    bool fault = active(EMERGENCY_STOP_PIN) || (opened && closed) || active(b.obstaclePin) || (b.moving && uint32_t(millis() - b.started) >= MOVEMENT_TIMEOUT_MS);
+    if (fault)
+    {
+      if (b.servo.attached())
+        b.servo.detach();
+      if (b.moving)
+        finish(b.command, "ERROR", "Safety stop or movement timeout");
+      b.moving = false;
+      b.command = -1;
+      barrierStatus(b, "FAULT");
+    }
+    else if (b.moving && (b.targetOpen ? opened : closed))
+    {
+      b.servo.detach();
+      b.moving = false;
+      barrierStatus(b, b.targetOpen ? "OPEN" : "CLOSED");
+      finish(b.command, "COMPLETED", b.status);
+      b.command = -1;
+    }
+    else if (!b.moving && strcmp(b.status, "FAULT"))
+    {
+      barrierStatus(b, opened ? "OPEN" : closed ? "CLOSED"
+                                                : "UNKNOWN");
+    }
+  }
+}
+bool numberOption(cJSON *payload, const char *key, unsigned fallback, unsigned maximum, unsigned &out)
+{
+  cJSON *value = cJSON_GetObjectItemCaseSensitive(payload, key);
+  if (!value)
+  {
+    out = fallback;
+    return true;
+  }
+  if (!cJSON_IsNumber(value) || value->valuedouble < 1 || value->valuedouble > maximum || value->valuedouble != value->valueint)
+    return false;
+  out = value->valueint;
+  return true;
+}
+void handleCommand(const char *text)
+{
+  const char *end = nullptr;
+  cJSON *json = cJSON_ParseWithOpts(text, &end, true);
+  if (!json || !cJSON_IsObject(json))
+  {
+    cJSON_Delete(json);
+    return;
+  }
+  const char *id = stringValue(json, "commandId"), *device = stringValue(json, "deviceId");
+  if (!uuid(id) || !device || strcmp(device, deviceId))
+  {
+    cJSON_Delete(json);
+    return;
+  }
+  for (const Result &r : results)
+  {
+    if (!strcmp(r.id, id))
+    {
+      ack(r);
+      cJSON_Delete(json);
+      return;
+    }
+  }
+  int index = -1;
+  int64_t now = nowMs();
+  for (size_t i = 0; i < CACHE_SIZE; ++i)
+  {
+    if (!results[i].id[0] || (results[i].expires < now && strcmp(results[i].status, "ACCEPTED")))
+    {
+      index = i;
+      break;
+    }
+  }
+  if (index < 0)
+  {
+    Result full;
+    strlcpy(full.id, id, sizeof(full.id));
+    strlcpy(full.status, "REJECTED", sizeof(full.status));
+    strlcpy(full.message, "Command cache full; retry after expiry", sizeof(full.message));
+    ack(full);
+    cJSON_Delete(json);
+    return;
+  }
+  Result &r = results[index];
+  r = Result{};
+  strlcpy(r.id, id, sizeof(r.id));
+  r.expires = parseExpiry(stringValue(json, "expiresAt"));
+  const char *type = stringValue(json, "type");
+  cJSON *payload = cJSON_GetObjectItemCaseSensitive(json, "payload");
+  auto reject = [&](const char *message)
+  { finish(index, "REJECTED", message); cJSON_Delete(json); };
+  if (now < 1700000000000LL || !r.expires || r.expires <= now)
+  {
+    reject("Clock unsynchronized, invalid expiry, or expired command");
+    return;
+  }
+  if (!type || !cJSON_IsObject(payload))
+  {
+    reject("Expected type and object payload");
+    return;
+  }
+  if (!strcmp(type, "barrier.open") || !strcmp(type, "barrier.close") || !strcmp(type, "barrier.status"))
+  {
+    const char *gate = stringValue(payload, "barrier");
+    bool query = !strcmp(type, "barrier.status");
+    if ((!gate && (!query || cJSON_HasObjectItem(payload, "barrier"))) || (gate && strcmp(gate, "ENTRY") && strcmp(gate, "EXIT")))
+    {
+      reject("Invalid barrier");
+      return;
+    }
+    if (query)
+    {
+      stateDirty = true;
+      finish(index, "COMPLETED", gate ? barriers[!strcmp(gate, "EXIT")].status : "State requested");
+      cJSON_Delete(json);
+      return;
+    }
+    Barrier &b = barriers[!strcmp(gate, "EXIT")];
+    if (!safetyConfigured(b) || active(EMERGENCY_STOP_PIN) || active(b.obstaclePin) || !strcmp(b.status, "FAULT") || b.moving)
+    {
+      reject("Barrier unavailable, busy, or unsafe");
+      return;
+    }
+    bool open = !strcmp(type, "barrier.open");
+    if (active(open ? b.openPin : b.closedPin))
+    {
+      finish(index, "COMPLETED", "Already at requested limit");
+      cJSON_Delete(json);
+      return;
+    }
+    strlcpy(r.status, "ACCEPTED", sizeof(r.status));
+    strlcpy(r.message, "Movement started", sizeof(r.message));
+    if (!remember())
+    {
+      finish(index, "ERROR", "Cannot persist command before movement");
+      cJSON_Delete(json);
+      return;
+    }
+    b.servo.attach(b.servoPin, 500, 2400);
+    if (!b.servo.attached())
+    {
+      finish(index, "ERROR", "Servo attach failed");
+      cJSON_Delete(json);
+      return;
+    }
+    if (active(EMERGENCY_STOP_PIN) || active(b.obstaclePin) || (active(b.openPin) && active(b.closedPin)))
+    {
+      b.servo.detach();
+      finish(index, "ERROR", "Safety input changed before movement");
+      cJSON_Delete(json);
+      return;
+    }
+    b.servo.write(open ? 90 : 0);
+    b.targetOpen = open;
+    b.started = millis();
+    b.command = index;
+    b.moving = true;
+    barrierStatus(b, "MOVING");
+    ack(r);
+  }
+  else if (!strcmp(type, "display.show_message"))
+  {
+    const char *line1 = stringValue(payload, "line1"), *line2 = stringValue(payload, "line2");
+    unsigned duration;
+    if (!line1 || !line2 || !numberOption(payload, "durationMs", 5000, 60000, duration))
+    {
+      reject("Invalid display payload (duration 1..60000)");
+      return;
+    }
+    strlcpy(r.status, "ACCEPTED", sizeof(r.status));
+    if (!remember())
+    {
+      finish(index, "ERROR", "Cannot persist display command");
+      cJSON_Delete(json);
+      return;
+    }
+    for (LiquidCrystal_I2C *lcd : {&lcdEntry, &lcdExit})
+    {
+      printLine(*lcd, 0, line1);
+      printLine(*lcd, 1, line2);
+    }
+    displayStarted = millis();
+    displayDuration = duration;
+    finish(index, "COMPLETED", "LCD updated");
+  }
+  else if (!strcmp(type, "buzzer.beep"))
+  {
+    unsigned count, duration;
+    if (BUZZER_PIN < 0 || beepRemaining || !numberOption(payload, "count", 1, 10, count) || !numberOption(payload, "durationMs", 100, 2000, duration))
+    {
+      reject("Buzzer unavailable, busy, or invalid payload");
+      return;
+    }
+    strlcpy(r.status, "ACCEPTED", sizeof(r.status));
+    if (!remember())
+    {
+      finish(index, "ERROR", "Cannot persist buzzer command");
+      cJSON_Delete(json);
+      return;
+    }
+    beepRemaining = count * 2 - 1;
+    beepCommand = index;
+    beepDuration = duration;
+    beepSince = millis();
+    beepOn = true;
+    digitalWrite(BUZZER_PIN, HIGH);
+    finish(index, "ACCEPTED", "Buzzer started");
+    // Completion is recorded by the non-blocking buzzer poll.
+  }
+  else
+  {
+    reject("Unsupported command");
+    return;
+  }
+  cJSON_Delete(json);
+}
+
+void mqttEvent(void *, esp_event_base_t, int32_t eventId, void *data)
+{
+  auto e = static_cast<esp_mqtt_event_handle_t>(data);
+  if (eventId == MQTT_EVENT_CONNECTED)
+  {
+    esp_mqtt_client_subscribe(mqtt, (baseTopic + "commands").c_str(), 1);
+  }
+  else if (eventId == MQTT_EVENT_SUBSCRIBED)
+  {
+    xEventGroupSetBits(connection, CONNECTED | ANNOUNCE);
+  }
+  else if (eventId == MQTT_EVENT_DISCONNECTED)
+  {
+    xEventGroupClearBits(connection, CONNECTED);
+  }
+  else if (eventId == MQTT_EVENT_DATA)
+  {
+    // MQTT callbacks run on another task: only assemble and queue, never touch hardware.
+    static char incoming[MAX_COMMAND_BYTES + 1];
+    static int received = 0, total = 0;
+    if (!e->current_data_offset)
+    {
+      received = 0;
+      total = 0;
+      String topic = baseTopic + "commands";
+      if (e->retain || e->topic_len != int(topic.length()) || memcmp(e->topic, topic.c_str(), e->topic_len) || e->total_data_len < 1 || e->total_data_len > int(MAX_COMMAND_BYTES))
+        return;
+      total = e->total_data_len;
+    }
+    if (!total || e->current_data_offset != received || e->data_len < 0 || received + e->data_len > total)
+    {
+      total = 0;
+      return;
+    }
+    if (memchr(e->data, '\0', e->data_len))
+    {
+      total = 0;
+      return;
+    }
+    memcpy(incoming + received, e->data, e->data_len);
+    received += e->data_len;
+    if (received == total)
+    {
+      incoming[received] = '\0';
+      if (xQueueSend(commands, incoming, 0) != pdTRUE)
+        Serial.println("Command queue full");
+      total = 0;
+    }
+  }
+}
+void pollInputs()
+{
+  for (Slot &slot : slots)
+  {
+    if (!slot.id)
+      continue;
+    bool value = active(slot.pin);
+    if (value != slot.candidate)
+    {
+      slot.candidate = value;
+      slot.since = millis();
+    }
+    if (value != slot.occupied && uint32_t(millis() - slot.since) >= 200)
+    {
+      slot.occupied = value;
+      stateDirty = true;
+      cJSON *payload = cJSON_CreateObject();
+      cJSON_AddStringToObject(payload, "slotId", slot.id);
+      String sensor = "gpio-" + String(slot.pin);
+      cJSON_AddStringToObject(payload, "sensorId", sensor.c_str());
+      cJSON_AddBoolToObject(payload, "occupied", value);
+      event("vehicle.presence", payload);
+    }
+  }
+  if (rfid.PICC_IsNewCardPresent() && rfid.PICC_ReadCardSerial())
+  {
+    String uid;
+    for (byte i = 0; i < rfid.uid.size; ++i)
+    {
+      if (rfid.uid.uidByte[i] < 16)
+        uid += '0';
+      uid += String(rfid.uid.uidByte[i], HEX);
+    }
+    uid.toUpperCase();
+    rfid.PICC_HaltA();
+    rfid.PCD_StopCrypto1();
+    if (uid != lastCard || uint32_t(millis() - lastCardAt) >= 2000)
+    {
+      lastCard = uid;
+      lastCardAt = millis();
+      cJSON *payload = cJSON_CreateObject();
+      cJSON_AddStringToObject(payload, "uid", uid.c_str());
+      // A shared reader alone cannot determine direction; let the backend resolve it.
+      event("rfid.read", payload);
+    }
+  }
+}
+void selfCheck()
+{
+  assert(uuid("11111111-1111-4111-8111-111111111111"));
+  assert(!uuid("ESP32-CTRL-01"));
+  assert(parseExpiry("2026-10-22T15:30:10.123Z") == 1792683010123LL);
+  assert(!parseExpiry("2026-02-30T15:30:10.000Z"));
+  assert(!parseExpiry("2026-10-22T15:30:10.abcZ"));
+  assert(lcdText("12345678901234567") == "1234567890123456");
+  assert(lcdText("\xc3\xa9\xe4\xb8\xad") == "??");
+}
+void setup()
+{
+  Serial.begin(115200);
+  setenv("TZ", "UTC0", 1);
+  tzset();
+  selfCheck();
+  int used[40] = {};
+  bool validPins = true;
+  auto reserve = [&](int pin, bool output = false)
+  {
+    if (pin == -1)
+      return;
+    if (!GPIO_IS_VALID_GPIO(pin) || (output && !GPIO_IS_VALID_OUTPUT_GPIO(pin)) || pin < 0 || pin >= 40 || (pin >= 6 && pin <= 11) || used[pin]++)
+      validPins = false;
+  };
+  for (int pin : {5, 18, 19, 21, 22, 23, 27})
+    reserve(pin);
+  for (const Barrier &b : barriers)
+  {
+    reserve(b.servoPin, true);
+    reserve(b.openPin);
+    reserve(b.closedPin);
+    reserve(b.obstaclePin);
+  }
+  reserve(EMERGENCY_STOP_PIN);
+  reserve(BUZZER_PIN, true);
+  for (size_t i = 0; i < sizeof(slots) / sizeof(slots[0]); ++i)
+    if (slots[i].id)
+    {
+      reserve(slots[i].pin);
+      if (slots[i].pin < 0 || !strlen(slots[i].id) || strlen(slots[i].id) > 64)
+        validPins = false;
+      for (size_t j = 0; j < i; ++j)
+        if (slots[j].id && !strcmp(slots[i].id, slots[j].id))
+          validPins = false;
+    }
+  if (!validPins)
+  {
+    Serial.println("Invalid, reserved, or overlapping GPIO configuration; halted");
+    while (true)
+      delay(1000);
+  }
+  // No servo PWM on boot. The external emergency-stop must also cut actuator power.
+  for (Barrier &b : barriers)
+  {
+    pinMode(b.servoPin, OUTPUT);
+    digitalWrite(b.servoPin, LOW);
+    b.servo.setPeriodHertz(50);
+    for (int pin : {b.openPin, b.closedPin, b.obstaclePin})
+      if (pin >= 0)
+        pinMode(pin, INPUT);
+  }
+  if (EMERGENCY_STOP_PIN >= 0)
+    pinMode(EMERGENCY_STOP_PIN, INPUT);
+  if (BUZZER_PIN >= 0)
+  {
+    pinMode(BUZZER_PIN, OUTPUT);
+    digitalWrite(BUZZER_PIN, LOW);
+  }
+  for (Slot &slot : slots)
+    if (slot.id)
+    {
+      pinMode(slot.pin, INPUT);
+      slot.candidate = active(slot.pin);
+      slot.since = millis();
+    }
+  Wire.begin(21, 22);
+  for (LiquidCrystal_I2C *lcd : {&lcdEntry, &lcdExit})
+  {
+    lcd->init();
+    lcd->backlight();
+    printLine(*lcd, 0, "PBL4 PARKING");
+    printLine(*lcd, 1, "READY");
+  }
+  SPI.begin(18, 19, 23, 5);
+  rfid.PCD_Init();
+  if (strlen(MQTT_DEVICE_ID))
+  {
+    if (!uuid(MQTT_DEVICE_ID))
+    {
+      Serial.println("Invalid configured device UUID; MQTT disabled");
+      return;
+    }
+    strlcpy(deviceId, MQTT_DEVICE_ID, sizeof(deviceId));
+  }
+  else
+  {
+    uint64_t mac = ESP.getEfuseMac();
+    snprintf(deviceId, sizeof(deviceId), "00000000-0000-4000-8000-%012llx", mac & 0xffffffffffffULL);
+  }
+  if (!uuid(deviceId))
+  {
+    Serial.println("Invalid device UUID; MQTT disabled");
+    return;
+  }
+  Serial.printf("Device UUID: %s\n", deviceId);
+  if (!preferences.begin("mqtt-protocol", false))
+  {
+    Serial.println("Cannot open command journal; MQTT disabled");
+    return;
+  }
+  if (preferences.getBytesLength("results") == sizeof(results))
+    preferences.getBytes("results", results, sizeof(results));
+  for (Result &r : results)
+    if (!strcmp(r.status, "ACCEPTED"))
+    {
+      strlcpy(r.status, "ERROR", sizeof(r.status));
+      strlcpy(r.message, "Reboot interrupted command; inspect hardware", sizeof(r.message));
+    }
+  if (!remember())
+  {
+    Serial.println("Cannot initialize command journal; MQTT disabled");
+    return;
+  }
+  commands = xQueueCreate(4, MAX_COMMAND_BYTES + 1);
+  connection = xEventGroupCreate();
+  if (!commands || !connection)
+  {
+    Serial.println("Cannot allocate MQTT queue");
+    return;
+  }
+  baseTopic = String(MQTT_TOPIC_PREFIX) + "/device/" + deviceId + "/";
+  static String willTopic = baseTopic + "availability";
+  esp_mqtt_client_config_t config = {};
+  config.uri = MQTT_URL;
+  config.client_id = deviceId;
+  config.username = MQTT_USERNAME;
+  config.password = MQTT_PASSWORD;
+  config.lwt_topic = willTopic.c_str();
+  config.lwt_msg = "offline";
+  config.lwt_qos = 1;
+  config.lwt_retain = 1;
+  if (String(MQTT_URL).startsWith("mqtts://"))
+  {
+    if (!strlen(MQTT_CA_CERT))
+    {
+      Serial.println("TLS requires MQTT_CA_CERT; MQTT disabled");
+      return;
+    }
+    config.cert_pem = MQTT_CA_CERT;
+  }
+  else if (!String(MQTT_URL).startsWith("mqtt://"))
+  {
+    Serial.println("Unsupported MQTT URL");
+    return;
+  }
+  config.reconnect_timeout_ms = 5000;
+  config.buffer_size = MAX_COMMAND_BYTES;
+  config.task_stack = 6144;
+  mqtt = esp_mqtt_client_init(&config);
+  WiFi.mode(WIFI_STA);
+  WiFi.setAutoReconnect(true);
+  WiFi.begin(WIFI_SSID, WIFI_PASSWORD);
+  configTime(0, 0, "pool.ntp.org", "time.nist.gov");
+  if (!mqtt || esp_mqtt_client_register_event(mqtt, MQTT_EVENT_ANY, mqttEvent, nullptr) != ESP_OK || esp_mqtt_client_start(mqtt) != ESP_OK)
+    Serial.println("MQTT initialization failed");
+}
+void loop()
+{
+  // Safety polling never waits for WiFi, MQTT, display timers, buzzer, or Serial input.
+  pollBarriers();
+  if (connection && (xEventGroupGetBits(connection) & ANNOUNCE))
+  {
+    xEventGroupClearBits(connection, ANNOUNCE);
+    if (!publish("availability", "online", true))
+      xEventGroupSetBits(connection, ANNOUNCE);
+    registration();
+    stateDirty = true;
+    for (const Result &r : results)
+      if (r.id[0])
+        ack(r);
+  }
+  static char command[MAX_COMMAND_BYTES + 1];
+  if (commands && xQueueReceive(commands, command, 0) == pdTRUE)
+    handleCommand(command);
+  pollInputs();
+  if (displayDuration && uint32_t(millis() - displayStarted) >= displayDuration)
+  {
+    displayDuration = 0;
+    for (LiquidCrystal_I2C *lcd : {&lcdEntry, &lcdExit})
+    {
+      printLine(*lcd, 0, "PBL4 PARKING");
+      printLine(*lcd, 1, "READY");
+    }
+  }
+  if (beepRemaining && uint32_t(millis() - beepSince) >= beepDuration)
+  {
+    beepSince = millis();
+    --beepRemaining;
+    beepOn = !beepOn;
+    digitalWrite(BUZZER_PIN, beepOn ? HIGH : LOW);
+    if (!beepRemaining)
+    {
+      finish(beepCommand, "COMPLETED", "Buzzer finished");
+      beepCommand = -1;
+    }
+  }
+  if (connection && (xEventGroupGetBits(connection) & CONNECTED) && (stateDirty || uint32_t(millis() - lastStateAt) >= 10000))
+  {
+    lastStateAt = millis();
+    state();
+  }
+  delay(2);
+}
