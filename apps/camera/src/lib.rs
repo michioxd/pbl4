@@ -100,7 +100,10 @@ fn start_camera_producers(relay: &std::sync::Arc<relay::Relay>) {
                     command.args(["-f", "dshow", "-i"]);
                     command.arg(format!("video={device}"));
                 } else {
-                    command.args(["-rw_timeout", "5000000", "-i"]);
+                    command.args([
+                        "-rw_timeout", "5000000", "-f", "mpjpeg",
+                        "-analyzeduration", "1000000", "-probesize", "1048576", "-fpsprobesize", "0", "-i",
+                    ]);
                     command.arg(&relay.config.cameras[&id].source_url);
                 }
                 if mode == config::CameraMode::Demo {
@@ -110,7 +113,7 @@ fn start_camera_producers(relay: &std::sync::Arc<relay::Relay>) {
                     command.args(["-an", "-c:v", "copy"]);
                 }
                 let mut child = match command
-                    .args(["-f", "image2pipe", "pipe:1"])
+                    .args(["-map", "0:v:0", "-flush_packets", "1", "-f", "data", "pipe:1"])
                     .stdout(std::process::Stdio::piped())
                     .stderr(std::process::Stdio::inherit())
                     .kill_on_drop(true)
@@ -129,14 +132,26 @@ fn start_camera_producers(relay: &std::sync::Arc<relay::Relay>) {
                 };
                 let mut buffer = Vec::new();
                 let mut chunk = [0u8; 32 * 1024];
+                // Allow HTTP setup and probing before applying the live-frame watchdog.
                 let mut frame_deadline =
-                    tokio::time::Instant::now() + std::time::Duration::from_secs(5);
+                    tokio::time::Instant::now() + std::time::Duration::from_secs(15);
+                let mut stop_reason = "source closed stdout";
                 loop {
                     tokio::select! {
                         _ = shutdown.changed() => break,
-                        _ = tokio::time::sleep_until(frame_deadline) => break,
-                        result = tokio::time::timeout(std::time::Duration::from_secs(5), tokio::io::AsyncReadExt::read(&mut output, &mut chunk)) => {
-                            let Ok(Ok(size)) = result else { break };
+                        _ = tokio::time::sleep_until(frame_deadline) => {
+                            stop_reason = "JPEG deadline exceeded";
+                            break;
+                        },
+                        result = tokio::io::AsyncReadExt::read(&mut output, &mut chunk) => {
+                            let size = match result {
+                                Ok(size) => size,
+                                Err(error) => {
+                                    tracing::warn!(camera = %id, %error, "cannot read camera pipe");
+                                    stop_reason = "pipe read failed";
+                                    break;
+                                }
+                            };
                             if size == 0 { break; }
                             buffer.extend_from_slice(&chunk[..size]);
                             while let Some(start) = buffer.windows(2).position(|bytes| bytes == [0xff, 0xd8]) {
@@ -166,7 +181,19 @@ fn start_camera_producers(relay: &std::sync::Arc<relay::Relay>) {
                     }
                 }
                 online.send_replace(false);
-                let _ = child.kill().await;
+                match child.try_wait() {
+                    Ok(Some(status)) => tracing::warn!(camera = %id, %status, "FFmpeg exited"),
+                    Ok(None) => {
+                        if !*shutdown.borrow() {
+                            tracing::warn!(camera = %id, reason = stop_reason, "restarting camera source");
+                        }
+                        let _ = child.kill().await;
+                    }
+                    Err(error) => {
+                        tracing::warn!(camera = %id, %error, "cannot read FFmpeg status");
+                        let _ = child.kill().await;
+                    }
+                }
                 let _ = child.wait().await;
                 tracing::info!(camera = %id, "camera source stopped; retrying in 5 seconds");
                 tokio::select! {
@@ -201,6 +228,27 @@ async fn publish_dummy(
 
 #[cfg(test)]
 mod fallback_tests {
+    #[test]
+    #[ignore = "requires FFmpeg on PATH"]
+    fn raw_mjpeg_copy_preserves_frames() {
+        let source = std::process::Command::new("ffmpeg")
+            .args(["-hide_banner", "-loglevel", "error", "-f", "lavfi", "-i",
+                "testsrc2=size=320x240:rate=10", "-frames:v", "3", "-c:v", "mjpeg",
+                "-f", "mjpeg", "pipe:1"])
+            .output().unwrap();
+        assert!(source.status.success());
+        let mut child = std::process::Command::new("ffmpeg")
+            .args(["-hide_banner", "-loglevel", "error", "-f", "mjpeg", "-i", "pipe:0",
+                "-an", "-c:v", "copy", "-map", "0:v:0", "-flush_packets", "1", "-f", "data", "pipe:1"])
+            .stdin(std::process::Stdio::piped())
+            .stdout(std::process::Stdio::piped()).spawn().unwrap();
+        std::io::Write::write_all(&mut child.stdin.take().unwrap(), &source.stdout).unwrap();
+        let output = child.wait_with_output().unwrap();
+        assert!(output.status.success());
+        assert_eq!(output.stdout, source.stdout);
+        assert_eq!(output.stdout.windows(2).filter(|b| *b == [0xff, 0xd8]).count(), 3);
+    }
+
     #[tokio::test]
     async fn dummy_yields_to_source_and_resumes_when_offline() {
         let relay = crate::relay::tests::relay();

@@ -16,6 +16,23 @@ export declare const gatesRouter: import("@trpc/server").TRPCBuiltRouter<{
     };
     transformer: false;
 }, import("@trpc/server").TRPCDecorateCreateRouterOptions<{
+    visitorRequest: import("@trpc/server").TRPCMutationProcedure<{
+        input: {
+            gateId: string;
+            direction: "ENTRY" | "EXIT";
+        };
+        output: import("../sessions/rfid-service.ts").HandleRfidScanResult | undefined;
+        meta: object;
+    }>;
+    confirmVisitorPayment: import("@trpc/server").TRPCMutationProcedure<{
+        input: {
+            gateId: string;
+            sessionId: string;
+            feeVnd: number;
+        };
+        output: import("../sessions/rfid-service.ts").HandleRfidScanResult | undefined;
+        meta: object;
+    }>;
     workflow: import("@trpc/server").TRPCQueryProcedure<{
         input: {
             gateId: string;

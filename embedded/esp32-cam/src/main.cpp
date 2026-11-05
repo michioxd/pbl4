@@ -501,16 +501,20 @@ static esp_err_t stream(httpd_req_t *request)
     httpd_resp_set_hdr(request, "Access-Control-Allow-Origin", "*");
     // ponytail: one viewer avoids competing frame consumers; use an external relay for fan-out.
     bool firstFrame = true;
+    uint32_t reportAt = millis(), frames = 0, captureMs = 0, sendMs = 0;
+    size_t bytes = 0;
     while (true)
     {
         if (xSemaphoreTake(cameraLock, pdMS_TO_TICKS(1000)) != pdTRUE)
             return ESP_FAIL;
+        const uint32_t captureStarted = millis();
         camera_fb_t *frame = esp_camera_fb_get();
+        captureMs += millis() - captureStarted;
+        // The checked-out buffer stays owned by this handler until fb_return.
+        xSemaphoreGive(cameraLock);
         if (!frame)
-        {
-            xSemaphoreGive(cameraLock);
             return ESP_FAIL;
-        }
+        const uint32_t sendStarted = millis();
         char header[100];
         // Prefix the next boundary with CRLF instead of sending a separate two-byte chunk.
         int length = snprintf(header, sizeof(header), "%s--frame\r\nContent-Type: image/jpeg\r\nContent-Length: %u\r\n\r\n",
@@ -519,10 +523,22 @@ static esp_err_t stream(httpd_req_t *request)
         if (result == ESP_OK)
             result = httpd_resp_send_chunk(request, reinterpret_cast<const char *>(frame->buf), frame->len);
         firstFrame = false;
+        bytes += frame->len;
         esp_camera_fb_return(frame);
-        xSemaphoreGive(cameraLock);
         if (result != ESP_OK)
             return result;
+        sendMs += millis() - sendStarted;
+        ++frames;
+        const uint32_t elapsed = millis() - reportAt;
+        if (elapsed >= 5000)
+        {
+            Serial.printf("MJPEG: %.1f fps, %u bytes/frame, capture %u ms, send %u ms, RSSI %d dBm\n",
+                          frames * 1000.0 / elapsed, static_cast<unsigned>(bytes / frames),
+                          static_cast<unsigned>(captureMs / frames), static_cast<unsigned>(sendMs / frames), WiFi.RSSI());
+            reportAt = millis();
+            frames = captureMs = sendMs = 0;
+            bytes = 0;
+        }
         vTaskDelay(1);
     }
 }
@@ -553,7 +569,8 @@ static void initCamera()
     c.pixel_format = PIXFORMAT_JPEG;
     c.frame_size = psram ? FRAMESIZE_UXGA : FRAMESIZE_QVGA;
     c.jpeg_quality = quality;
-    c.fb_count = psram ? 3 : 1;
+    // One buffer being sent + one latest capture; a third only queues older frames.
+    c.fb_count = psram ? 2 : 1;
     c.fb_location = psram ? CAMERA_FB_IN_PSRAM : CAMERA_FB_IN_DRAM;
     c.grab_mode = psram ? CAMERA_GRAB_LATEST : CAMERA_GRAB_WHEN_EMPTY;
     esp_err_t error = esp_camera_init(&c);

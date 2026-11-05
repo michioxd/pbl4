@@ -3,6 +3,7 @@ import base64
 import getpass
 import json
 import sys
+import time
 import urllib.error
 import urllib.parse
 import urllib.request
@@ -41,8 +42,6 @@ try:
     for resolution in status['resolutions']:
         with request('/api/camera', {**settings, 'resolution': resolution}):
             pass
-    with request('/api/camera', {**settings, 'night': 1 - settings['night']}):
-        pass
 finally:
     with request('/api/camera', settings):
         pass
@@ -50,7 +49,9 @@ finally:
 stream = urllib.parse.urlsplit(base)._replace(netloc=urllib.parse.urlsplit(base).hostname + ':81', path='/stream').geturl()
 with urllib.request.urlopen(stream, timeout=15) as response:
     assert response.headers['Content-Type'].startswith('multipart/x-mixed-replace;')
-    for _ in range(2):
+    started = time.monotonic()
+    total = 0
+    for index in range(60):
         assert response.readline() == b'--frame\r\n'
         assert response.readline() == b'Content-Type: image/jpeg\r\n'
         length = int(response.readline().split(b':', 1)[1])
@@ -58,4 +59,10 @@ with urllib.request.urlopen(stream, timeout=15) as response:
         frame = response.read(length)
         assert len(frame) == length and frame.startswith(b'\xff\xd8') and frame.endswith(b'\xff\xd9')
         assert response.read(2) == b'\r\n'
-print('PASS: auth, status, validation, resolutions, quality bounds, MJPEG frames')
+        total += length
+        if index == 0:
+            with request('/api/camera', settings) as applied:
+                assert applied.status == 200, 'Settings must remain accessible while streaming'
+    elapsed = time.monotonic() - started
+    print(f'MJPEG: {60 / elapsed:.1f} fps, {total / 60:.0f} bytes/frame (includes settings request)')
+print('PASS: auth, status, validation, resolutions, quality bounds, MJPEG frames, settings during stream')

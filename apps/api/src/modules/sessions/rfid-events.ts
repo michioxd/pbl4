@@ -8,6 +8,8 @@ export type RfidProcessStatus = {
     feeVnd: number | null;
     durationMinutes?: number | null;
     accepted: boolean;
+    awaitingPayment?: boolean;
+    sessionId?: string;
     message: string;
     occurredAt: string;
     // Plate snapshot (data URL or null) + normalized bounding box, for the current scan.

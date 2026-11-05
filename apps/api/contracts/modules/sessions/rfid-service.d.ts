@@ -29,7 +29,10 @@ export interface HandleRfidScanInput {
     dbClient?: DB;
     userId?: string;
     detection?: import("../../integrations/ai/detector-ws.ts").DetectorWireEvent;
-    automaticVisitorExit?: boolean;
+    visitorButton?: boolean;
+    confirmPayment?: boolean;
+    expectedSessionId?: string;
+    expectedFeeVnd?: number;
 }
 export interface HandleRfidScanResult {
     sessionId: string;
@@ -40,5 +43,6 @@ export interface HandleRfidScanResult {
     feeVnd: number | null;
     durationMinutes?: number | null;
     message: string;
+    awaitingPayment?: boolean;
 }
 export declare function handleRfidScan(input: HandleRfidScanInput): Promise<HandleRfidScanResult>;

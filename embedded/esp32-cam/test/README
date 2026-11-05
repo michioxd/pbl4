@@ -1,4 +1,25 @@
 
+Camera checks
+=============
+
+Build: platformio run -e esp32cam
+UI regression: node test\web_ui.cjs
+Hardware: python test\smoke.py http://192.168.4.1
+Close other viewers before the hardware check. It validates 60 JPEG frames,
+reports received FPS and average frame size, and applies unchanged camera
+settings while streaming to check that network sends do not hold the camera lock.
+
+Streaming uses two PSRAM buffers (one sending, one latest capture) to avoid
+queuing extra old frames. Without PSRAM it retains the single-buffer fallback.
+Serial monitor at 115200 baud reports FPS, bytes/frame, average capture/send
+milliseconds and STA RSSI every five seconds while streaming. RSSI is not a
+measurement of an AP client's signal when STA is disconnected.
+Compare the same resolution, quality, lighting, viewer and Wi-Fi before/after.
+High send time suggests Wi-Fi/client throughput; try QVGA/VGA or a higher JPEG
+quality number (smaller images). High capture time suggests exposure/sensor
+limits; night mode and long manual exposure can reduce FPS. Persisted resolution
+and quality are intentionally preserved. This does not guarantee an FPS target.
+
 This directory is intended for PlatformIO Test Runner and project tests.
 
 Unit Testing is a software testing method by which individual units of

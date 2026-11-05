@@ -1,6 +1,6 @@
 import { useEffect, useState } from "react";
-import { useQuery } from "@tanstack/react-query";
-import { Alert, Box, Chip, Grid, MenuItem, Stack, TextField, Typography } from "@mui/material";
+import { useMutation, useQuery } from "@tanstack/react-query";
+import { Alert, Box, Button, Chip, Grid, MenuItem, Stack, TextField, Typography } from "@mui/material";
 import { api, realtimeApi, refresh } from "../../services/api";
 import { Panel, QueryState, Status } from "../../shared/ui";
 import { dateTime } from "../../shared/format";
@@ -27,6 +27,25 @@ export function GateCameraPanel({
         enabled: !!gate,
         refetchInterval: 1000,
         staleTime: 0,
+    });
+    const visitorRequest = useMutation({
+        mutationFn: () => api.gates.visitorRequest.mutate({ gateId: gate!.id, direction }),
+        onSuccess: () => {
+            void workflow.refetch();
+            void refresh();
+        },
+    });
+    const confirmPayment = useMutation({
+        mutationFn: () =>
+            api.gates.confirmVisitorPayment.mutate({
+                gateId: gate!.id,
+                sessionId: rfidStatus!.sessionId!,
+                feeVnd: rfidStatus!.feeVnd!,
+            }),
+        onSuccess: () => {
+            void workflow.refetch();
+            void refresh();
+        },
     });
     const cameras = useQuery({
         queryKey: ["gate-cameras", gate?.id],
@@ -59,6 +78,8 @@ export function GateCameraPanel({
         feeVnd: number | null;
         durationMinutes?: number | null;
         accepted: boolean;
+        awaitingPayment?: boolean;
+        sessionId?: string;
         message: string;
         occurredAt: string;
         snapshotUrl?: string | null;
@@ -164,6 +185,25 @@ export function GateCameraPanel({
                     </>
                 )}
                 {gate && <QueryState pending={workflow.isPending} error={workflow.error} retry={workflow.refetch} />}
+                {gate && (
+                    <Button
+                        variant="outlined"
+                        disabled={
+                            !gate.isActive ||
+                            visitorRequest.isPending ||
+                            confirmPayment.isPending ||
+                            workflow.data?.phase === "PROCESSING"
+                        }
+                        onClick={() => visitorRequest.mutate()}
+                    >
+                        {visitorRequest.isPending
+                            ? "Đang kiểm tra xe…"
+                            : `Khách ${direction === "ENTRY" ? "vào" : "ra"}`}
+                    </Button>
+                )}
+                {(visitorRequest.error || confirmPayment.error) && (
+                    <Alert severity="error">{(visitorRequest.error ?? confirmPayment.error)?.message}</Alert>
+                )}
                 {workflow.data && (
                     <Alert
                         severity={
@@ -182,7 +222,8 @@ export function GateCameraPanel({
                             <Typography variant="body2">{workflow.data.message}</Typography>
                             {workflow.data.plate && (
                                 <Typography variant="body2">
-                                    Biển số: <strong>{workflow.data.plate}</strong> — {workflow.data.member ? "Xe đã đăng ký" : "Vé lượt"}
+                                    Biển số: <strong>{workflow.data.plate}</strong> —{" "}
+                                    {workflow.data.member ? "Xe đã đăng ký" : "Vé lượt"}
                                 </Typography>
                             )}
                             {workflow.data.phase === "PROCESSING" && (
@@ -211,133 +252,220 @@ export function GateCameraPanel({
                                   : "Chưa kết nối luồng video camera"
                     }
                 />
-                {rfidStatus && now - Date.parse(rfidStatus.occurredAt) < 15_000 && (
-                    <Alert severity={rfidStatus.accepted ? "success" : "error"} sx={{ mt: 1 }}>
-                        <Stack spacing={1}>
-                            <Stack
-                                direction="row"
-                                spacing={1}
-                                sx={{ alignItems: "center", flexWrap: "wrap", gap: 0.5 }}
-                            >
-                                <Chip
-                                    size="small"
-                                    label={rfidStatus.direction === "ENTRY" ? "CỔNG VÀO" : "CỔNG RA"}
-                                    color={rfidStatus.direction === "ENTRY" ? "primary" : "secondary"}
-                                />
-                                <Chip
-                                    size="small"
-                                    label={rfidStatus.member ? "THÀNH VIÊN" : "KHÁCH VÃNG LAI"}
-                                    color={rfidStatus.member ? "success" : "default"}
-                                    variant="outlined"
-                                />
-                                <Chip
-                                    size="small"
-                                    label={rfidStatus.accepted ? "ĐÃ XÁC NHẬN" : "TỪ CHỐI"}
-                                    color={rfidStatus.accepted ? "success" : "error"}
-                                />
-                            </Stack>
-
-                            <Typography variant="body2">
-                                Thẻ RFID: <strong>{rfidStatus.uid || "Không yêu cầu (vé lượt ra bằng biển số)"}</strong>
-                            </Typography>
-
-                            {rfidStatus.direction === "EXIT" ? (
-                                <Box
-                                    sx={{
-                                        p: 1,
-                                        bgcolor: "background.paper",
-                                        borderRadius: 1,
-                                        border: 1,
-                                        borderColor: "divider",
-                                    }}
+                <Box
+                    role="region"
+                    aria-label={`Kết quả xe ${direction === "ENTRY" ? "vào" : "ra"}`}
+                    tabIndex={0}
+                    sx={{
+                        height: { xs: 520, sm: 480 },
+                        overflowY: "auto",
+                        scrollbarGutter: "stable",
+                        border: 1,
+                        borderColor: "divider",
+                        borderRadius: 1,
+                    }}
+                >
+                    {rfidStatus && (rfidStatus.awaitingPayment || now - Date.parse(rfidStatus.occurredAt) < 15_000) ? (
+                        <Alert
+                            severity={
+                                rfidStatus.awaitingPayment ? "warning" : rfidStatus.accepted ? "success" : "error"
+                            }
+                            sx={{
+                                minHeight: "100%",
+                                boxSizing: "border-box",
+                                overflowWrap: "anywhere",
+                                "& .MuiAlert-message": { width: "100%", minWidth: 0 },
+                            }}
+                        >
+                            <Stack spacing={1}>
+                                <Stack
+                                    direction="row"
+                                    spacing={1}
+                                    sx={{ alignItems: "center", flexWrap: "wrap", gap: 0.5 }}
                                 >
-                                    <Typography variant="caption" color="textSecondary">
-                                        ĐỐI CHIẾU BIỂN SỐ LÚC RA & VÀO:
+                                    <Chip
+                                        size="small"
+                                        label={rfidStatus.direction === "ENTRY" ? "CỔNG VÀO" : "CỔNG RA"}
+                                        color={rfidStatus.direction === "ENTRY" ? "primary" : "secondary"}
+                                    />
+                                    <Chip
+                                        size="small"
+                                        label={rfidStatus.member ? "THÀNH VIÊN" : "KHÁCH VÃNG LAI"}
+                                        color={rfidStatus.member ? "success" : "default"}
+                                        variant="outlined"
+                                    />
+                                    <Chip
+                                        size="small"
+                                        label={
+                                            rfidStatus.awaitingPayment
+                                                ? "CHỜ THU TIỀN"
+                                                : rfidStatus.accepted
+                                                  ? "ĐÃ XÁC NHẬN"
+                                                  : "TỪ CHỐI"
+                                        }
+                                        color={rfidStatus.accepted ? "success" : "error"}
+                                    />
+                                </Stack>
+
+                                <Typography variant="body2">
+                                    Thẻ / yêu cầu:{" "}
+                                    <strong>{rfidStatus.uid || "Nút khách vãng lai — đối chiếu biển số"}</strong>
+                                </Typography>
+
+                                {rfidStatus.direction === "EXIT" ? (
+                                    <Box
+                                        sx={{
+                                            p: 1,
+                                            bgcolor: "background.paper",
+                                            borderRadius: 1,
+                                            border: 1,
+                                            borderColor: "divider",
+                                        }}
+                                    >
+                                        <Typography variant="caption" color="textSecondary">
+                                            ĐỐI CHIẾU BIỂN SỐ LÚC RA & VÀO:
+                                        </Typography>
+                                        <Grid container spacing={1} sx={{ mt: 0.5, alignItems: "center" }}>
+                                            <Grid size={{ xs: 5 }}>
+                                                <Typography variant="caption" color="textSecondary">
+                                                    Lúc vào (Entry)
+                                                </Typography>
+                                                <Typography variant="body2" color="primary.main">
+                                                    {rfidStatus.entryPlate ?? "Chưa ghi nhận"}
+                                                </Typography>
+                                            </Grid>
+                                            <Grid size={{ xs: 2 }} sx={{ textAlign: "center" }}>
+                                                {rfidStatus.entryPlate &&
+                                                rfidStatus.plate &&
+                                                rfidStatus.entryPlate.replace(/[^A-Z0-9]/gi, "").toUpperCase() ===
+                                                    rfidStatus.plate.replace(/[^A-Z0-9]/gi, "").toUpperCase() ? (
+                                                    <Chip label="Khớp" color="success" size="small" />
+                                                ) : (
+                                                    <Chip label="Không khớp" color="error" size="small" />
+                                                )}
+                                            </Grid>
+                                            <Grid size={{ xs: 5 }} sx={{ textAlign: "right" }}>
+                                                <Typography variant="caption" color="text.secondary">
+                                                    Lúc ra (Exit)
+                                                </Typography>
+                                                <Typography
+                                                    variant="body2"
+                                                    color={rfidStatus.accepted ? "success.main" : "error.main"}
+                                                >
+                                                    {rfidStatus.plate ?? "Không phát hiện"}
+                                                </Typography>
+                                            </Grid>
+                                        </Grid>
+                                    </Box>
+                                ) : (
+                                    <Typography variant="body2">
+                                        Biển số xe: <strong>{rfidStatus.plate ?? "Không phát hiện"}</strong>
                                     </Typography>
-                                    <Grid container spacing={1} sx={{ mt: 0.5, alignItems: "center" }}>
-                                        <Grid size={{ xs: 5 }}>
-                                            <Typography variant="caption" color="textSecondary">
-                                                Lúc vào (Entry)
-                                            </Typography>
-                                            <Typography variant="body2" color="primary.main">
-                                                {rfidStatus.entryPlate ?? "Chưa ghi nhận"}
-                                            </Typography>
-                                        </Grid>
-                                        <Grid size={{ xs: 2 }} sx={{ textAlign: "center" }}>
-                                            {rfidStatus.entryPlate &&
-                                            rfidStatus.plate &&
-                                            rfidStatus.entryPlate.replace(/[^A-Z0-9]/gi, "").toUpperCase() ===
-                                                rfidStatus.plate.replace(/[^A-Z0-9]/gi, "").toUpperCase() ? (
-                                                <Chip label="Khớp" color="success" size="small" />
-                                            ) : (
-                                                <Chip label="Không khớp" color="error" size="small" />
+                                )}
+
+                                {rfidStatus.direction === "EXIT" && (
+                                    <Typography variant="body2">
+                                        Phí gửi xe:{" "}
+                                        <strong>
+                                            {rfidStatus.member
+                                                ? "0 VND (Miễn phí thành viên)"
+                                                : rfidStatus.feeVnd !== null
+                                                  ? `${rfidStatus.feeVnd.toLocaleString("vi-VN")} VND`
+                                                  : "Chưa tính"}
+                                        </strong>
+                                        {rfidStatus.durationMinutes !== null &&
+                                            rfidStatus.durationMinutes !== undefined && (
+                                                <span> ({rfidStatus.durationMinutes} phút)</span>
                                             )}
-                                        </Grid>
-                                        <Grid size={{ xs: 5 }} sx={{ textAlign: "right" }}>
-                                            <Typography variant="caption" color="text.secondary">
-                                                Lúc ra (Exit)
-                                            </Typography>
-                                            <Typography
-                                                variant="body2"
-                                                color={rfidStatus.accepted ? "success.main" : "error.main"}
-                                            >
-                                                {rfidStatus.plate ?? "Không phát hiện"}
-                                            </Typography>
-                                        </Grid>
-                                    </Grid>
-                                </Box>
-                            ) : (
-                                <Typography variant="body2">
-                                    Biển số xe: <strong>{rfidStatus.plate ?? "Không phát hiện"}</strong>
-                                </Typography>
-                            )}
+                                    </Typography>
+                                )}
 
-                            {rfidStatus.direction === "EXIT" && (
-                                <Typography variant="body2">
-                                    Phí gửi xe:{" "}
-                                    <strong>
-                                        {rfidStatus.member
-                                            ? "0 VND (Miễn phí thành viên)"
-                                            : rfidStatus.feeVnd !== null
-                                              ? `${rfidStatus.feeVnd.toLocaleString("vi-VN")} VND`
-                                              : "Chưa tính"}
-                                    </strong>
-                                    {rfidStatus.durationMinutes !== null &&
-                                        rfidStatus.durationMinutes !== undefined && (
-                                            <span> ({rfidStatus.durationMinutes} phút)</span>
+                                <Typography variant="body2">{rfidStatus.message}</Typography>
+                                {rfidStatus.awaitingPayment && rfidStatus.sessionId && rfidStatus.feeVnd !== null && (
+                                    <Button
+                                        variant="contained"
+                                        disabled={confirmPayment.isPending}
+                                        onClick={() => {
+                                            if (
+                                                window.confirm(
+                                                    `Xác nhận đã thu ${rfidStatus.feeVnd!.toLocaleString("vi-VN")} VND cho xe ${rfidStatus.plate}?`,
+                                                )
+                                            )
+                                                confirmPayment.mutate();
+                                        }}
+                                    >
+                                        {confirmPayment.isPending
+                                            ? "Đang kiểm tra và mở cổng…"
+                                            : "Đã thu tiền — mở cổng ra"}
+                                    </Button>
+                                )}
+                                {rfidStatus.snapshotUrl && (
+                                    <Grid container spacing={1}>
+                                        {rfidStatus.direction === "EXIT" && (
+                                            <Grid size={{ xs: 6 }}>
+                                                <PlateCrop
+                                                    label="Biển số lúc vào"
+                                                    snapshotUrl={rfidStatus.entrySnapshotUrl}
+                                                    boundingBox={rfidStatus.entryBoundingBox}
+                                                />
+                                            </Grid>
                                         )}
-                                </Typography>
-                            )}
-
-                            <Typography variant="body2">{rfidStatus.message}</Typography>
-                            {rfidStatus.snapshotUrl && (
-                                <Grid container spacing={1}>
-                                    {rfidStatus.direction === "EXIT" && (
-                                        <Grid size={{ xs: 6 }}>
+                                        <Grid size={rfidStatus.direction === "EXIT" ? { xs: 6 } : { xs: 12 }}>
                                             <PlateCrop
-                                                label="Biển số lúc vào"
-                                                snapshotUrl={rfidStatus.entrySnapshotUrl}
-                                                boundingBox={rfidStatus.entryBoundingBox}
+                                                label={
+                                                    rfidStatus.direction === "EXIT" ? "Biển số lúc ra" : "Biển số xe"
+                                                }
+                                                snapshotUrl={rfidStatus.snapshotUrl}
+                                                boundingBox={rfidStatus.boundingBox}
                                             />
                                         </Grid>
-                                    )}
-                                    <Grid size={rfidStatus.direction === "EXIT" ? { xs: 6 } : { xs: 12 }}>
-                                        <PlateCrop
-                                            label={
-                                                rfidStatus.direction === "EXIT" ? "Biển số lúc ra" : "Biển số xe"
-                                            }
-                                            snapshotUrl={rfidStatus.snapshotUrl}
-                                            boundingBox={rfidStatus.boundingBox}
-                                        />
                                     </Grid>
-                                </Grid>
-                            )}
-                            <Typography variant="caption" color="text.secondary">
-                                {dateTime(rfidStatus.occurredAt)}
+                                )}
+                                <Typography variant="caption" color="text.secondary">
+                                    {dateTime(rfidStatus.occurredAt)}
+                                </Typography>
+                            </Stack>
+                        </Alert>
+                    ) : (
+                        <Stack
+                            spacing={2}
+                            sx={{ height: "100%", p: 2, boxSizing: "border-box", justifyContent: "center" }}
+                        >
+                            <Typography variant="subtitle2" color="text.secondary" align="center">
+                                Chờ kết quả xe {direction === "ENTRY" ? "vào" : "ra"}
                             </Typography>
+                            <Typography variant="body2" color="text.secondary" align="center">
+                                Quẹt thẻ thành viên hoặc bấm nút khách vãng lai.
+                            </Typography>
+                            <Grid container spacing={1}>
+                                {(direction === "EXIT"
+                                    ? ["Ảnh biển số lúc vào", "Ảnh biển số lúc ra"]
+                                    : ["Ảnh biển số xe"]
+                                ).map((label) => (
+                                    <Grid key={label} size={{ xs: direction === "EXIT" ? 6 : 12 }}>
+                                        <Box
+                                            sx={{
+                                                aspectRatio: "3 / 1",
+                                                border: "1px dashed",
+                                                borderColor: "divider",
+                                                borderRadius: 1,
+                                                display: "flex",
+                                                alignItems: "center",
+                                                justifyContent: "center",
+                                                p: 1,
+                                                boxSizing: "border-box",
+                                            }}
+                                        >
+                                            <Typography variant="caption" color="text.secondary" align="center">
+                                                {label}
+                                            </Typography>
+                                        </Box>
+                                    </Grid>
+                                ))}
+                            </Grid>
                         </Stack>
-                    </Alert>
-                )}
+                    )}
+                </Box>
                 {camera && (
                     <>
                         <QueryState pending={stream.isPending} error={stream.error} retry={stream.refetch} />

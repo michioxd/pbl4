@@ -75,6 +75,22 @@ struct Slot
   uint32_t since = 0;
 };
 Slot slots[] = {PARKING_SLOTS};
+// Buttons connect GPIO27 (ENTRY) / GPIO15 (EXIT) to GND. Release GPIO15 during reset/flashing.
+struct VisitorButton
+{
+  const char *direction;
+  int pin;
+  bool pressed = false, candidate = false;
+  uint32_t since = 0;
+  bool update(bool value, uint32_t now)
+  {
+    if (value != candidate) { candidate = value; since = now; }
+    if (value == pressed || uint32_t(now - since) < 50) return false;
+    pressed = value;
+    return pressed;
+  }
+};
+VisitorButton visitorButtons[] = {{"ENTRY", 27}, {"EXIT", 15}};
 struct Barrier
 {
   const char *type;
@@ -741,6 +757,19 @@ void mqttEvent(void *, esp_event_base_t, int32_t eventId, void *data)
 }
 void pollInputs()
 {
+  for (VisitorButton &button : visitorButtons)
+    if (button.update(active(button.pin), millis()))
+    {
+      if (!mqtt || !(xEventGroupGetBits(connection) & CONNECTED))
+      {
+        Serial.println("Visitor button ignored: MQTT offline");
+        continue;
+      }
+      cJSON *payload = cJSON_CreateObject();
+      cJSON_AddStringToObject(payload, "direction", button.direction);
+      event("visitor.request", payload);
+      Serial.printf("Visitor request: %s\n", button.direction);
+    }
   for (Slot &slot : slots)
   {
     if (!slot.id)
@@ -788,6 +817,17 @@ void pollInputs()
 }
 void selfCheck()
 {
+  VisitorButton button = {"ENTRY", 27};
+  assert(!button.update(true, 1));
+  assert(!button.update(false, 20));
+  assert(!button.update(true, 30));
+  assert(!button.update(true, 79));
+  assert(button.update(true, 80));
+  assert(!button.update(true, 2000));
+  assert(!button.update(false, 2001));
+  assert(!button.update(false, 2051));
+  assert(!button.update(true, 2100));
+  assert(button.update(true, 2150));
   assert(uuid("11111111-1111-4111-8111-111111111111"));
   assert(!uuid("ESP32-CTRL-01"));
   assert(parseExpiry("2026-10-22T15:30:10.123Z") == 1792683010123LL);
@@ -847,6 +887,8 @@ void setup()
     reserve(b.closedPin);
     reserve(b.obstaclePin);
   }
+  for (const VisitorButton &button : visitorButtons)
+    reserve(button.pin);
   reserve(EMERGENCY_STOP_PIN);
   reserve(BUZZER_PIN, true);
   for (size_t i = 0; i < sizeof(slots) / sizeof(slots[0]); ++i)
@@ -864,6 +906,13 @@ void setup()
     Serial.println("Invalid, reserved, or overlapping GPIO configuration; halted");
     while (true)
       delay(1000);
+  }
+  for (VisitorButton &button : visitorButtons)
+  {
+    pinMode(button.pin, INPUT_PULLUP);
+    // A held button at startup must be released before it can request admission.
+    button.pressed = button.candidate = active(button.pin);
+    button.since = millis();
   }
   // No servo PWM on boot. The external emergency-stop must also cut actuator power.
   for (Barrier &b : barriers)

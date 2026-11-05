@@ -10,7 +10,7 @@ import { publishRfidProcess } from "./rfid-events.ts";
 type Direction = "ENTRY" | "EXIT";
 export type GateWorkflow = {
     gateId: string; direction: Direction; plate: string | null; member: boolean;
-    phase: "IDLE" | "WAITING_CARD" | "PROCESSING" | "SUCCESS" | "ERROR";
+    phase: "IDLE" | "WAITING_CARD" | "WAITING_BUTTON" | "AWAITING_PAYMENT" | "PROCESSING" | "SUCCESS" | "ERROR";
     message: string; freeSlots: number; full: boolean; occurredAt: string;
 };
 // ponytail: live camera context expires after 3s; persist only sessions/evidence, not transient prompts.
@@ -84,7 +84,7 @@ export async function handleGateDetection(input: DetectorWireEvent): Promise<voi
     const [gate] = await db.select().from(gates).where(eq(gates.id, camera.gateId));
     if (!gate?.isActive || (gate.type !== direction && gate.type !== "BOTH")) return;
     const key = keyOf(gate.id, direction), previous = current.get(key);
-    if (previous?.busy) return;
+    if (previous?.busy || visitorBusy.has(key)) return;
     if (previous && normalizePlate(previous.wire.plate) === normalizePlate(wire.plate)
         && Date.parse(wire.timestamp) - Date.parse(previous.wire.timestamp) < 3000) {
         previous.wire = wire;
@@ -94,10 +94,10 @@ export async function handleGateDetection(input: DetectorWireEvent): Promise<voi
     const free = await freeSlots(gate.lotId);
     const message = vehicle
         ? `Xe biển số ${wire.plate}, xin vui lòng quẹt thẻ`
-        : direction === "ENTRY" ? `Xe biển số ${wire.plate}, xin vui lòng nhận và quẹt thẻ` : `Đang tính phí xe ${wire.plate}`;
+        : `Xe biển số ${wire.plate}, vui lòng bấm nút KHÁCH ${direction === "ENTRY" ? "VÀO (D27)" : "RA (D15)"}`;
     const context = {
         wire, busy: false, attemptedAt: Date.now(),
-        state: { gateId: gate.id, direction, plate: wire.plate, member: !!vehicle, phase: "WAITING_CARD" as GateWorkflow["phase"],
+        state: { gateId: gate.id, direction, plate: wire.plate, member: !!vehicle, phase: (vehicle ? "WAITING_CARD" : "WAITING_BUTTON") as GateWorkflow["phase"],
             message, freeSlots: free, full: free === 0, occurredAt: wire.timestamp },
     };
     current.set(key, context);
@@ -107,11 +107,7 @@ export async function handleGateDetection(input: DetectorWireEvent): Promise<voi
         await sendLcdMessage(db, undefined, gate.id, "XIN LOI", "NHA XE DA DAY", direction);
         return;
     }
-    if (direction === "EXIT" && !vehicle) {
-        await executeGateScan({ uid: "", direction, gateId: gate.id, detection: wire, automaticVisitorExit: true });
-        return;
-    }
-    await sendLcdMessage(db, undefined, gate.id, wire.plate, vehicle ? "MOI QUET THE" : "NHAN VA QUET THE", direction);
+    await sendLcdMessage(db, undefined, gate.id, wire.plate, vehicle ? "MOI QUET THE" : "MOI BAM NUT", direction);
 }
 
 async function executeGateScan(input: HandleRfidScanInput) {
@@ -121,7 +117,7 @@ async function executeGateScan(input: HandleRfidScanInput) {
     if (context) { context.busy = true; context.state.phase = "PROCESSING"; context.state.message = "Đang kiểm tra thẻ và biển số"; }
     try {
         const result = await handleRfidScan(input);
-        if (context) { context.state.phase = "SUCCESS"; context.state.message = result.message; }
+        if (context) { context.state.phase = result.awaitingPayment ? "AWAITING_PAYMENT" : "SUCCESS"; context.state.message = result.message; }
         return result;
     } catch (error) {
         const message = error instanceof Error ? error.message : "Lỗi xử lý cổng";
@@ -130,7 +126,7 @@ async function executeGateScan(input: HandleRfidScanInput) {
             member: context?.state.member ?? false, plate: context?.wire.plate ?? null,
             feeVnd: null, accepted: false, message, occurredAt: new Date().toISOString() });
         await sendLcdMessage(db, input.deviceId, input.gateId!, "KHONG THE MO CONG", "KIEM TRA MAN HINH", input.direction);
-        if (!input.automaticVisitorExit) throw error;
+        throw error;
     } finally { if (context) context.busy = false; }
 }
 
@@ -141,6 +137,35 @@ export async function handleGateRfid(input: HandleRfidScanInput) {
         throw new TRPCError({ code: "PRECONDITION_FAILED", message: "Cần đúng một xe trước camera để xác định hướng quẹt thẻ" });
     const match = matches[0]!;
     return executeGateScan({ ...input, direction: match.state.direction, gateId: match.state.gateId, detection: match.wire });
+}
+
+const visitorBusy = new Set<string>();
+const visitorLastPress = new Map<string, number>();
+export async function handleVisitorButton(input: {
+    direction: Direction; deviceId?: string; gateId?: string; userId?: string;
+    sessionId?: string; feeVnd?: number;
+}) {
+    const [device] = input.deviceId
+        ? await db.select().from(devices).where(and(eq(devices.id, input.deviceId), eq(devices.isActive, true)))
+        : [];
+    if (input.deviceId && !device)
+        throw new TRPCError({ code: "FORBIDDEN", message: "Thiết bị không hoạt động" });
+    const gateList = await db.select().from(gates).where(eq(gates.isActive, true));
+    const matches = gateList.filter(g => (g.type === input.direction || g.type === "BOTH")
+        && (!input.gateId || input.gateId === g.id) && (!device?.gateId || device.gateId === g.id));
+    if (matches.length !== 1)
+        throw new TRPCError({ code: "PRECONDITION_FAILED", message: "Cần cấu hình đúng một cổng cho nút khách" });
+    const gate = matches[0]!, key = keyOf(gate.id, input.direction);
+    if (visitorBusy.has(key) || current.get(key)?.busy)
+        throw new TRPCError({ code: "CONFLICT", message: "Cổng đang xử lý, vui lòng chờ" });
+    if (!input.sessionId && Date.now() - (visitorLastPress.get(key) ?? 0) < 2000) return;
+    visitorBusy.add(key);
+    visitorLastPress.set(key, Date.now());
+    try {
+        return await executeGateScan({ uid: "", direction: input.direction, gateId: gate.id,
+            deviceId: input.deviceId, visitorButton: true, userId: input.userId,
+            confirmPayment: !!input.sessionId, expectedSessionId: input.sessionId, expectedFeeVnd: input.feeVnd });
+    } finally { visitorBusy.delete(key); }
 }
 
 export function startGateDisplays(): () => void {

@@ -193,6 +193,7 @@ export declare class MqttDeviceGateway implements DeviceGateway {
     private readonly snapshots;
     private readonly pending;
     private readonly welcomed;
+    private readonly visitorEvents;
     private readonly prefix;
     private readonly heartbeatTimer;
     constructor();

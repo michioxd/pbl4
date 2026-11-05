@@ -172,7 +172,10 @@ export interface HandleRfidScanInput {
     dbClient?: DB;
     userId?: string;
     detection?: import("../../integrations/ai/detector-ws.ts").DetectorWireEvent;
-    automaticVisitorExit?: boolean;
+    visitorButton?: boolean;
+    confirmPayment?: boolean;
+    expectedSessionId?: string;
+    expectedFeeVnd?: number;
 }
 
 export interface HandleRfidScanResult {
@@ -184,6 +187,7 @@ export interface HandleRfidScanResult {
     feeVnd: number | null;
     durationMinutes?: number | null;
     message: string;
+    awaitingPayment?: boolean;
 }
 
 export async function handleRfidScan(input: HandleRfidScanInput): Promise<HandleRfidScanResult> {
@@ -198,12 +202,12 @@ async function processRfidScan(input: HandleRfidScanInput): Promise<HandleRfidSc
     const dbClient = input.dbClient!;
     const cleanUid = input.uid.trim();
     const upperUid = cleanUid.toUpperCase().replace(/:/g, "");
-    if (!input.automaticVisitorExit && !/^[0-9A-F]{4,64}$/.test(upperUid))
+    if (!input.visitorButton && !/^[0-9A-F]{4,64}$/.test(upperUid))
         throw new TRPCError({ code: "BAD_REQUEST", message: "Mã thẻ RFID không hợp lệ" });
     console.log(`[RFID] handleRfidScan starting: UID=${cleanUid}, direction=${input.direction ?? "auto"}, deviceId=${input.deviceId ?? "N/A"}`);
 
     // 1. Look up RFID tag in DB (to determine if member)
-    const [tag] = await dbClient
+    const [tag] = input.visitorButton ? [] : await dbClient
         .select({ vehicle: vehicles })
         .from(rfidTags)
         .innerJoin(vehicles, eq(rfidTags.vehicleId, vehicles.id))
@@ -318,12 +322,12 @@ async function processRfidScan(input: HandleRfidScanInput): Promise<HandleRfidSc
     }
     if (tag && !member)
         throw new TRPCError({ code: "FORBIDDEN", message: "Thẻ gắn với xe không hoạt động" });
-    if (input.automaticVisitorExit && (direction !== "EXIT" || registeredVehicle || member))
-        throw new TRPCError({ code: "FORBIDDEN", message: "Xe đăng ký phải quẹt thẻ khi ra" });
+    if (input.visitorButton && !input.direction)
+        throw new TRPCError({ code: "BAD_REQUEST", message: "Nút khách phải xác định hướng vào/ra" });
 
     // 6. Branch on Direction: ENTRY or EXIT
     if (direction === "ENTRY") {
-        const [usedCard] = await dbClient.select({ id: parkingSessions.id }).from(parkingSessions)
+        const [usedCard] = input.visitorButton ? [] : await dbClient.select({ id: parkingSessions.id }).from(parkingSessions)
             .where(and(eq(parkingSessions.notes, `RFID:${upperUid}`), sql`${parkingSessions.status} NOT IN ('COMPLETED','CANCELLED')`)).limit(1);
         if (usedCard) {
             await sendLcdMessage(dbClient, input.deviceId, gateId, "THE DANG SU DUNG", "VUI LONG DOI THE", direction);
@@ -449,7 +453,7 @@ async function processRfidScan(input: HandleRfidScanInput): Promise<HandleRfidSc
                     snapshotUrl,
                     capturedAt: new Date(capture.timestamp),
                 })
-                .onConflictDoUpdate({ target: plateDetections.externalEventId, set: { plateNumber: rawPlate } })
+                .onConflictDoUpdate({ target: plateDetections.externalEventId, set: { plateNumber: rawPlate, snapshotUrl, boundingBox: displayBox } })
                 .returning({ id: plateDetections.id });
 
             const [session] = await tx
@@ -466,7 +470,7 @@ async function processRfidScan(input: HandleRfidScanInput): Promise<HandleRfidSc
                     pricingSnapshot: snapshotOf(rule),
                     calculatedFeeVnd: 0,
                     finalFeeVnd: member ? 0 : null,
-                    notes: `RFID:${upperUid}`,
+                    notes: input.visitorButton ? "VISITOR_BUTTON" : `RFID:${upperUid}`,
                     createdBy: input.userId ?? null,
                 })
                 .returning({ id: parkingSessions.id });
@@ -489,7 +493,7 @@ async function processRfidScan(input: HandleRfidScanInput): Promise<HandleRfidSc
             dbClient,
             input.deviceId,
             gateId,
-            "QUET THANH CONG",
+            input.visitorButton ? "KHACH VAO" : "QUET THANH CONG",
             "MOI XE VAO",
             direction,
         );
@@ -552,7 +556,7 @@ async function processRfidScan(input: HandleRfidScanInput): Promise<HandleRfidSc
                 .from(parkingSessions)
                 .where(and(eq(parkingSessions.vehicleId, member.id), sql`${parkingSessions.status} NOT IN ('COMPLETED','CANCELLED')`))
                 .limit(1);
-        } else {
+        } else if (!input.visitorButton) {
             // Visitor: find session tagged with this RFID UID
             [activeSession] = await dbClient
                 .select()
@@ -570,7 +574,7 @@ async function processRfidScan(input: HandleRfidScanInput): Promise<HandleRfidSc
         }
 
         // If not found by RFID UID, look up by detected license plate
-        if (!activeSession && input.automaticVisitorExit) {
+        if (!activeSession && input.visitorButton) {
             [activeSession] = await dbClient
                 .select()
                 .from(parkingSessions)
@@ -581,11 +585,14 @@ async function processRfidScan(input: HandleRfidScanInput): Promise<HandleRfidSc
                             eq(sql`regexp_replace(upper(${parkingSessions.licensePlate}), '[^A-Z0-9]', '', 'g')`, normalizedPlate),
                         ),
                         sql`${parkingSessions.status} NOT IN ('COMPLETED','CANCELLED')`,
+                        eq(parkingSessions.lotId, gate.lotId),
                     ),
                 )
                 .limit(1);
         }
 
+        if (input.expectedSessionId && activeSession?.id !== input.expectedSessionId)
+            throw new TRPCError({ code: "CONFLICT", message: "Xe hoặc phiên đỗ đã thay đổi; vui lòng bấm nút ra lại" });
         if (!activeSession) {
             console.warn(`[RFID] No active session found for exit: "${rawPlate}", RFID=${upperUid}`);
             await sendLcdMessage(dbClient, input.deviceId, gateId, "KHONG TIM THAY", "XE TRONG BAI", direction);
@@ -607,7 +614,7 @@ async function processRfidScan(input: HandleRfidScanInput): Promise<HandleRfidSc
         // 3. Compare Exit Plate with Entry Plate
         const entryNormalized = normalizePlate(activeSession.licensePlate);
         const exactMatch = entryNormalized === normalizedPlate;
-        if (!exactMatch || (input.automaticVisitorExit && activeSession.vehicleId)) {
+        if (!exactMatch || (input.visitorButton && activeSession.vehicleId)) {
             console.warn(`[RFID] Exit plate "${rawPlate}" does not match entry plate "${activeSession.licensePlate}"`);
             await sendLcdMessage(dbClient, input.deviceId, gateId, "BIEN SO KHONG", "KHOP LUC VAO", direction);
             publishRfidProcess({
@@ -643,8 +650,25 @@ async function processRfidScan(input: HandleRfidScanInput): Promise<HandleRfidSc
             feeVnd = calculateFeeVnd(snapshot, durationMinutes);
         }
 
+        if (input.visitorButton && feeVnd > 0 && (!input.confirmPayment || input.expectedFeeVnd !== feeVnd)) {
+            const [entry] = activeSession.entryDetectionId
+                ? await dbClient.select().from(plateDetections).where(eq(plateDetections.id, activeSession.entryDetectionId)).limit(1)
+                : [];
+            const message = `Khách ra: ${rawPlate} — cần thu ${feeVnd.toLocaleString("vi-VN")} VND`;
+            publishRfidProcess({ gateId, direction, uid: "", member: false, plate: rawPlate,
+                entryPlate: activeSession.licensePlate, feeVnd, durationMinutes, accepted: false,
+                awaitingPayment: true, sessionId: activeSession.id, message, occurredAt: new Date().toISOString(),
+                snapshotUrl, boundingBox: displayBox, entrySnapshotUrl: entry?.snapshotUrl ?? null,
+                entryBoundingBox: entry?.boundingBox ?? null });
+            await sendLcdMessage(dbClient, input.deviceId, gateId, `${feeVnd} VND`, "CHO THU TIEN", direction);
+            return { sessionId: activeSession.id, direction, member: false, plate: rawPlate,
+                entryPlate: activeSession.licensePlate, feeVnd, durationMinutes, message, awaitingPayment: true };
+        }
+        if (input.confirmPayment && (!input.visitorButton || !input.userId || !input.expectedSessionId))
+            throw new TRPCError({ code: "FORBIDDEN", message: "Chỉ nhân viên được xác nhận thu tiền" });
+
         // 5. Confirm barrier before committing exit, so a rejected open never frees the space.
-        await openBarrier(dbClient, input.deviceId, gateId, "EXIT", activeSession.id);
+        await openBarrier(dbClient, input.deviceId, gateId, "EXIT", capture.eventId);
 
         // 6. Update Session & Complete in DB
         await dbClient.transaction(async (tx) => {
@@ -666,7 +690,7 @@ async function processRfidScan(input: HandleRfidScanInput): Promise<HandleRfidSc
                     snapshotUrl,
                     capturedAt: new Date(capture.timestamp),
                 })
-                .onConflictDoUpdate({ target: plateDetections.externalEventId, set: { plateNumber: rawPlate } })
+                .onConflictDoUpdate({ target: plateDetections.externalEventId, set: { plateNumber: rawPlate, snapshotUrl, boundingBox: displayBox } })
                 .returning({ id: plateDetections.id });
 
             await tx
@@ -684,7 +708,9 @@ async function processRfidScan(input: HandleRfidScanInput): Promise<HandleRfidSc
 
             if (feeVnd > 0) {
                 await tx.insert(payments).values({
-                    sessionId: activeSession.id, amountVnd: feeVnd, status: "PENDING", method: "CASH",
+                    sessionId: activeSession.id, amountVnd: feeVnd, status: input.confirmPayment ? "PAID" : "PENDING", method: "CASH",
+                    processedBy: input.confirmPayment ? input.userId : null,
+                    processedAt: input.confirmPayment ? exitTime : null,
                     idempotencyKey: `exit:${activeSession.id}`,
                 }).onConflictDoNothing();
             }
