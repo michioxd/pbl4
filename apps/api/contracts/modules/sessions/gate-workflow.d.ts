@@ -1,0 +1,22 @@
+import { type DB } from "../../db/client.ts";
+import { type DetectorWireEvent } from "../../integrations/ai/detector-ws.ts";
+import { type HandleRfidScanInput } from "./rfid-service.ts";
+type Direction = "ENTRY" | "EXIT";
+export type GateWorkflow = {
+    gateId: string;
+    direction: Direction;
+    plate: string | null;
+    member: boolean;
+    phase: "IDLE" | "WAITING_CARD" | "PROCESSING" | "SUCCESS" | "ERROR";
+    message: string;
+    freeSlots: number;
+    full: boolean;
+    occurredAt: string;
+};
+export declare function freeSlots(lotId: string, database?: DB): Promise<number>;
+export declare function getGateWorkflow(gateId: string, direction: Direction, database?: DB): Promise<GateWorkflow>;
+export declare function refreshIdleDisplays(deviceId?: string): Promise<boolean>;
+export declare function handleGateDetection(input: DetectorWireEvent): Promise<void>;
+export declare function handleGateRfid(input: HandleRfidScanInput): Promise<import("./rfid-service.ts").HandleRfidScanResult | undefined>;
+export declare function startGateDisplays(): () => void;
+export {};

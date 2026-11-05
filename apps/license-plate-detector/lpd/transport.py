@@ -54,7 +54,7 @@ async def recognize(socket, feeds, engine, executor, timeout):
             if len(found) != 1:
                 result = {"status": "no_plate" if not found else "ambiguous"}
             else:
-                plate, box, size, timestamp, confidence = found[0]
+                plate, box, size, timestamp, confidence, _crop = found[0]
                 ok, jpeg = await asyncio.wait_for(
                     loop.run_in_executor(
                         executor,

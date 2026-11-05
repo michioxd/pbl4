@@ -5,6 +5,7 @@ export declare const config: {
     mqttUsername: string | undefined;
     mqttPassword: string | undefined;
     mqttTopicPrefix: string;
+    deviceHeartbeatMs: number;
     cameraMode: string;
     cameraRelayUrl: string;
     cameraRelayToken: string | undefined;

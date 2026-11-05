@@ -71,8 +71,8 @@ async def run():
                     try:
                         found = await loop.run_in_executor(executor, engine.detect, camera, sample)
                         # Publish all positions every frame for live overlay
-                        for plate, box, size, timestamp, confidence in found:
-                            hub.publish(event(camera, plate, box, size, timestamp, confidence))
+                        for plate, box, size, timestamp, confidence, crop in found:
+                            hub.publish(event(camera, plate, box, size, timestamp, confidence, crop))
                         status["lastInference"][camera] = sample[1]
                         status["errors"].pop(camera, None)
                     except Exception as exc:

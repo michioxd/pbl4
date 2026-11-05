@@ -10,6 +10,12 @@ export type RfidProcessStatus = {
     accepted: boolean;
     message: string;
     occurredAt: string;
+    // Plate snapshot (data URL or null) + normalized bounding box, for the current scan.
+    snapshotUrl?: string | null;
+    boundingBox?: unknown;
+    // Entry evidence shown alongside the exit scan.
+    entrySnapshotUrl?: string | null;
+    entryBoundingBox?: unknown;
 };
 
 const subscribers = new Set<(event: RfidProcessStatus) => void>();

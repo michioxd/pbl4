@@ -1,5 +1,5 @@
 import { z } from "zod";
-export declare const deviceCapabilitySchema: z.ZodEnum<["rfid.read", "vehicle.presence", "barrier.open", "barrier.close", "barrier.status", "display.show_message", "buzzer.beep"]>;
+export declare const deviceCapabilitySchema: z.ZodEnum<["rfid.read", "vehicle.presence", "barrier.open", "barrier.close", "barrier.status", "display.show_message", "buzzer.beep", "ping"]>;
 export type DeviceCapability = z.infer<typeof deviceCapabilitySchema>;
 export declare const deviceStatusSchema: z.ZodObject<{
     deviceId: z.ZodString;
@@ -19,19 +19,19 @@ export declare const deviceStatusSchema: z.ZodObject<{
 }>;
 export declare const deviceCommandRequestSchema: z.ZodObject<{
     deviceId: z.ZodString;
-    capability: z.ZodEnum<["rfid.read", "vehicle.presence", "barrier.open", "barrier.close", "barrier.status", "display.show_message", "buzzer.beep"]>;
+    capability: z.ZodEnum<["rfid.read", "vehicle.presence", "barrier.open", "barrier.close", "barrier.status", "display.show_message", "buzzer.beep", "ping"]>;
     payload: z.ZodOptional<z.ZodRecord<z.ZodString, z.ZodUnknown>>;
     idempotencyKey: z.ZodOptional<z.ZodString>;
     timeoutMs: z.ZodDefault<z.ZodNumber>;
 }, "strip", z.ZodTypeAny, {
     deviceId: string;
-    capability: "display.show_message" | "rfid.read" | "vehicle.presence" | "barrier.open" | "barrier.close" | "barrier.status" | "buzzer.beep";
+    capability: "display.show_message" | "rfid.read" | "vehicle.presence" | "barrier.open" | "barrier.close" | "barrier.status" | "buzzer.beep" | "ping";
     timeoutMs: number;
     idempotencyKey?: string | undefined;
     payload?: Record<string, unknown> | undefined;
 }, {
     deviceId: string;
-    capability: "display.show_message" | "rfid.read" | "vehicle.presence" | "barrier.open" | "barrier.close" | "barrier.status" | "buzzer.beep";
+    capability: "display.show_message" | "rfid.read" | "vehicle.presence" | "barrier.open" | "barrier.close" | "barrier.status" | "buzzer.beep" | "ping";
     idempotencyKey?: string | undefined;
     payload?: Record<string, unknown> | undefined;
     timeoutMs?: number | undefined;
@@ -117,9 +117,65 @@ declare const deviceRegistrationSchema: z.ZodObject<{
         type: "LCD1602";
     } | undefined;
 }>;
+export declare const deviceStateSchema: z.ZodObject<{
+    deviceId: z.ZodString;
+    online: z.ZodOptional<z.ZodBoolean>;
+    firmwareVersion: z.ZodOptional<z.ZodString>;
+    slots: z.ZodOptional<z.ZodArray<z.ZodObject<{
+        id: z.ZodString;
+        occupied: z.ZodBoolean;
+        sensorId: z.ZodOptional<z.ZodString>;
+    }, "strip", z.ZodTypeAny, {
+        id: string;
+        occupied: boolean;
+        sensorId?: string | undefined;
+    }, {
+        id: string;
+        occupied: boolean;
+        sensorId?: string | undefined;
+    }>, "many">>;
+    barriers: z.ZodOptional<z.ZodArray<z.ZodObject<{
+        type: z.ZodEnum<["ENTRY", "EXIT"]>;
+        status: z.ZodEnum<["UNKNOWN", "OPEN", "CLOSED", "MOVING", "FAULT"]>;
+    }, "strip", z.ZodTypeAny, {
+        status: "OPEN" | "CLOSED" | "UNKNOWN" | "MOVING" | "FAULT";
+        type: "ENTRY" | "EXIT";
+    }, {
+        status: "OPEN" | "CLOSED" | "UNKNOWN" | "MOVING" | "FAULT";
+        type: "ENTRY" | "EXIT";
+    }>, "many">>;
+}, "strip", z.ZodTypeAny, {
+    deviceId: string;
+    firmwareVersion?: string | undefined;
+    online?: boolean | undefined;
+    slots?: {
+        id: string;
+        occupied: boolean;
+        sensorId?: string | undefined;
+    }[] | undefined;
+    barriers?: {
+        status: "OPEN" | "CLOSED" | "UNKNOWN" | "MOVING" | "FAULT";
+        type: "ENTRY" | "EXIT";
+    }[] | undefined;
+}, {
+    deviceId: string;
+    firmwareVersion?: string | undefined;
+    online?: boolean | undefined;
+    slots?: {
+        id: string;
+        occupied: boolean;
+        sensorId?: string | undefined;
+    }[] | undefined;
+    barriers?: {
+        status: "OPEN" | "CLOSED" | "UNKNOWN" | "MOVING" | "FAULT";
+        type: "ENTRY" | "EXIT";
+    }[] | undefined;
+}>;
 export interface DeviceGateway {
     getDeviceStatus(deviceId: string): Promise<DeviceStatus>;
     requestCommand(command: DeviceCommandRequest): Promise<DeviceCommandResult>;
+    /** IDs of devices that have actually registered/sent state over MQTT (live snapshot), not stale DB rows. */
+    listOnlineDeviceIds(): string[];
 }
 export type DeviceSnapshot = z.infer<typeof deviceRegistrationSchema> & {
     online: boolean;
@@ -136,15 +192,23 @@ export declare class MqttDeviceGateway implements DeviceGateway {
     private readonly client;
     private readonly snapshots;
     private readonly pending;
+    private readonly welcomed;
     private readonly prefix;
+    private readonly heartbeatTimer;
     constructor();
+    private heartbeat;
+    private markOffline;
     getDeviceStatus(deviceId: string): Promise<DeviceStatus>;
+    listOnlineDeviceIds(): string[];
     requestCommand(command: DeviceCommandRequest): Promise<DeviceCommandResult>;
+    private syncSlots;
+    private welcomeDevice;
     private handleMessage;
     private publishUpdate;
 }
 export declare class MockDeviceGateway implements DeviceGateway {
     getDeviceStatus(deviceId: string): Promise<DeviceStatus>;
+    listOnlineDeviceIds(): string[];
     requestCommand(command: DeviceCommandRequest): Promise<DeviceCommandResult>;
 }
 export declare const deviceGateway: DeviceGateway;

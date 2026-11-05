@@ -1,10 +1,11 @@
 import { useEffect, useState } from "react";
 import { useQuery } from "@tanstack/react-query";
 import { Alert, Box, Chip, Grid, MenuItem, Stack, TextField, Typography } from "@mui/material";
-import { api, realtimeApi } from "../../services/api";
+import { api, realtimeApi, refresh } from "../../services/api";
 import { Panel, QueryState, Status } from "../../shared/ui";
 import { dateTime } from "../../shared/format";
 import { CameraPreview } from "./CameraPreview";
+import { PlateCrop } from "./PlateCrop";
 
 type Gate = { id: string; name: string; type: "ENTRY" | "EXIT" | "BOTH"; status: string; isActive: boolean };
 export function GateCameraPanel({
@@ -12,7 +13,7 @@ export function GateCameraPanel({
     direction,
     gates,
 }: {
-    title: string;
+    title?: string;
     direction: "ENTRY" | "EXIT";
     gates: Gate[];
 }) {
@@ -20,6 +21,13 @@ export function GateCameraPanel({
     const [cameraChoice, setCameraChoice] = useState("");
     const choices = gates.filter((g) => g.type === direction || g.type === "BOTH");
     const gate = choices.find((g) => g.id === gateChoice) ?? choices[0];
+    const workflow = useQuery({
+        queryKey: ["gate-workflow", gate?.id, direction],
+        queryFn: () => api.gates.workflow.query({ gateId: gate!.id, direction }),
+        enabled: !!gate,
+        refetchInterval: 1000,
+        staleTime: 0,
+    });
     const cameras = useQuery({
         queryKey: ["gate-cameras", gate?.id],
         queryFn: () => api.gates.cameras.query({ gateId: gate!.id }),
@@ -53,6 +61,10 @@ export function GateCameraPanel({
         accepted: boolean;
         message: string;
         occurredAt: string;
+        snapshotUrl?: string | null;
+        boundingBox?: unknown;
+        entrySnapshotUrl?: string | null;
+        entryBoundingBox?: unknown;
     } | null>(null);
     useEffect(() => {
         if (!cameraId) return;
@@ -77,13 +89,20 @@ export function GateCameraPanel({
         if (!gate?.id) return;
         const subscription = realtimeApi.gates.rfidStatus.subscribe(
             { gateId: gate.id },
-            { onData: setRfidStatus, onError: () => setRfidStatus(null) },
+            {
+                onData: (event) => {
+                    if (event.direction !== direction) return;
+                    setRfidStatus(event);
+                    void refresh();
+                },
+                onError: () => setRfidStatus(null),
+            },
         );
         return () => {
             subscription.unsubscribe();
             setRfidStatus(null);
         };
-    }, [gate?.id]);
+    }, [gate?.id, direction]);
 
     useEffect(() => {
         const timer = window.setInterval(() => setNow(Date.now()), 500);
@@ -144,6 +163,37 @@ export function GateCameraPanel({
                         <QueryState pending={cameras.isPending} error={cameras.error} retry={cameras.refetch} />
                     </>
                 )}
+                {gate && <QueryState pending={workflow.isPending} error={workflow.error} retry={workflow.refetch} />}
+                {workflow.data && (
+                    <Alert
+                        severity={
+                            workflow.data.phase === "ERROR"
+                                ? "error"
+                                : workflow.data.phase === "SUCCESS"
+                                  ? "success"
+                                  : workflow.data.full && direction === "ENTRY"
+                                    ? "warning"
+                                    : "info"
+                        }
+                        role="status"
+                        aria-live="polite"
+                    >
+                        <Stack spacing={0.5}>
+                            <Typography variant="body2">{workflow.data.message}</Typography>
+                            {workflow.data.plate && (
+                                <Typography variant="body2">
+                                    Biển số: <strong>{workflow.data.plate}</strong> — {workflow.data.member ? "Xe đã đăng ký" : "Vé lượt"}
+                                </Typography>
+                            )}
+                            {workflow.data.phase === "PROCESSING" && (
+                                <Typography variant="caption">Đang xác minh và chờ thiết bị phản hồi…</Typography>
+                            )}
+                            {direction === "ENTRY" && workflow.data.phase !== "IDLE" && (
+                                <Typography variant="caption">Còn trống {workflow.data.freeSlots} slot</Typography>
+                            )}
+                        </Stack>
+                    </Alert>
+                )}
                 <CameraPreview
                     key={camera?.id ?? direction}
                     cameraId={camera?.id ?? ""}
@@ -161,7 +211,7 @@ export function GateCameraPanel({
                                   : "Chưa kết nối luồng video camera"
                     }
                 />
-                {rfidStatus && (
+                {rfidStatus && now - Date.parse(rfidStatus.occurredAt) < 15_000 && (
                     <Alert severity={rfidStatus.accepted ? "success" : "error"} sx={{ mt: 1 }}>
                         <Stack spacing={1}>
                             <Stack
@@ -182,13 +232,13 @@ export function GateCameraPanel({
                                 />
                                 <Chip
                                     size="small"
-                                    label={rfidStatus.accepted ? "BARRIER ĐÃ MỞ" : "TỪ CHỐI"}
+                                    label={rfidStatus.accepted ? "ĐÃ XÁC NHẬN" : "TỪ CHỐI"}
                                     color={rfidStatus.accepted ? "success" : "error"}
                                 />
                             </Stack>
 
                             <Typography variant="body2">
-                                Thẻ RFID: <strong>{rfidStatus.uid}</strong>
+                                Thẻ RFID: <strong>{rfidStatus.uid || "Không yêu cầu (vé lượt ra bằng biển số)"}</strong>
                             </Typography>
 
                             {rfidStatus.direction === "EXIT" ? (
@@ -216,9 +266,8 @@ export function GateCameraPanel({
                                         <Grid size={{ xs: 2 }} sx={{ textAlign: "center" }}>
                                             {rfidStatus.entryPlate &&
                                             rfidStatus.plate &&
-                                            (rfidStatus.entryPlate.replace(/[^A-Z0-9]/gi, "") ===
-                                                rfidStatus.plate.replace(/[^A-Z0-9]/gi, "") ||
-                                                rfidStatus.accepted) ? (
+                                            rfidStatus.entryPlate.replace(/[^A-Z0-9]/gi, "").toUpperCase() ===
+                                                rfidStatus.plate.replace(/[^A-Z0-9]/gi, "").toUpperCase() ? (
                                                 <Chip label="Khớp" color="success" size="small" />
                                             ) : (
                                                 <Chip label="Không khớp" color="error" size="small" />
@@ -261,6 +310,28 @@ export function GateCameraPanel({
                             )}
 
                             <Typography variant="body2">{rfidStatus.message}</Typography>
+                            {rfidStatus.snapshotUrl && (
+                                <Grid container spacing={1}>
+                                    {rfidStatus.direction === "EXIT" && (
+                                        <Grid size={{ xs: 6 }}>
+                                            <PlateCrop
+                                                label="Biển số lúc vào"
+                                                snapshotUrl={rfidStatus.entrySnapshotUrl}
+                                                boundingBox={rfidStatus.entryBoundingBox}
+                                            />
+                                        </Grid>
+                                    )}
+                                    <Grid size={rfidStatus.direction === "EXIT" ? { xs: 6 } : { xs: 12 }}>
+                                        <PlateCrop
+                                            label={
+                                                rfidStatus.direction === "EXIT" ? "Biển số lúc ra" : "Biển số xe"
+                                            }
+                                            snapshotUrl={rfidStatus.snapshotUrl}
+                                            boundingBox={rfidStatus.boundingBox}
+                                        />
+                                    </Grid>
+                                </Grid>
+                            )}
                             <Typography variant="caption" color="text.secondary">
                                 {dateTime(rfidStatus.occurredAt)}
                             </Typography>

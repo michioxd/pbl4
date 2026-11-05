@@ -1,9 +1,13 @@
+import base64
 import logging
 import sys
+
+import cv2
 
 from .events import recent_plate, valid_plate
 
 LOG = logging.getLogger(__name__)
+MAX_CROP = 256 * 1024
 
 
 class Engine:
@@ -106,11 +110,30 @@ class Engine:
                         plate = cached
                     recent.append((bounds, plate or "unknown", now))
                 if plate and plate != "unknown":
-                    found.append((plate, bounds, (width, height), timestamp, float(box[4])))
+                    crop = None if on_demand else self._crop_jpeg(frame, bounds)
+                    found.append(
+                        (plate, bounds, (width, height), timestamp, float(box[4]), crop)
+                    )
         # Original timestamps are retained: an overlap never extends the OCR cache indefinitely.
         if not on_demand:
             self.cache[camera] = recent
         return found
+
+    def _crop_jpeg(self, frame, bounds):
+        """Encode the detected plate region as a small JPEG (or None if it fails/overflows)."""
+        x1, y1, x2, y2 = bounds
+        height, width = frame.shape[:2]
+        pad_w = int((x2 - x1) * 0.10)
+        pad_h = int((y2 - y1) * 0.25)
+        cx1 = max(0, x1 - pad_w)
+        cy1 = max(0, y1 - pad_h)
+        cx2 = min(width, x2 + pad_w)
+        cy2 = min(height, y2 + pad_h)
+        crop = frame[cy1:cy2, cx1:cx2]
+        ok, jpeg = cv2.imencode(".jpg", crop, [cv2.IMWRITE_JPEG_QUALITY, 85])
+        if not ok or len(jpeg) > MAX_CROP:
+            return None
+        return base64.b64encode(jpeg).decode("ascii")
 
     def close(self):
         self.detector = self.ocr = None

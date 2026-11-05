@@ -175,6 +175,9 @@ export class DetectorDetectionProvider implements PlateDetectionProvider {
             stats.loggedAt = now;
         }
         this.previewStats.set(wire.camera, stats);
+        void import("../../modules/sessions/gate-workflow.ts")
+            .then(({ handleGateDetection }) => handleGateDetection(wire))
+            .catch((error) => console.error("[GATE] detection workflow failed:", error));
         for (const listener of previewSubscribers) {
             try {
                 listener(event);
@@ -288,33 +291,34 @@ export function getLatestRealtimeDetection(camera: "entry" | "exit"): DetectorWi
     return undefined;
 }
 
-export async function resolvePlateDetection(camera: "entry" | "exit"): Promise<DetectorWireEvent> {
+export type ResolvedPlateEvidence = {
+    detection: DetectorWireEvent;
+    snapshot: { mimeType: "image/jpeg"; base64: string } | null;
+    // True when `snapshot` is already the cropped plate region (no bbox needed on the client).
+    snapshotIsCrop: boolean;
+};
+
+export async function resolvePlateDetection(camera: "entry" | "exit"): Promise<ResolvedPlateEvidence> {
     const recent = getLatestRealtimeDetection(camera);
-    let fresh: DetectorWireEvent | undefined;
+    const recentAgeMs = recent ? Date.now() - Date.parse(recent.timestamp) : Number.POSITIVE_INFINITY;
+    const cropSnapshot = (crop?: string): { mimeType: "image/jpeg"; base64: string } | null =>
+        crop ? { mimeType: "image/jpeg", base64: crop } : null;
+
+    // Fast path: the detector already streams detections (with a server-side plate crop).
+    // Reusing it avoids a slow dedicated recognition round-trip on every card scan.
+    if (recent && recentAgeMs < 4000) {
+        return { detection: recent, snapshot: cropSnapshot(recent.crop), snapshotIsCrop: true };
+    }
+
+    // Fallback: no recent detection — ask the detector for a dedicated capture (full frame + bbox).
     try {
         const result = await captureAndRecognize(camera);
-        fresh = result.detection;
+        return { detection: result.detection, snapshot: result.snapshot, snapshotIsCrop: false };
     } catch (err) {
         console.warn(`[AI] Fresh capture failed for ${camera} (${(err as Error).message}), checking recent realtime detections`);
     }
 
-    if (fresh && recent) {
-        const cleanFresh = fresh.plate.replace(/[^A-Z0-9]/gi, "");
-        const cleanRecent = recent.plate.replace(/[^A-Z0-9]/gi, "");
-        const ageMs = Date.now() - Date.parse(recent.timestamp);
-
-        // If recent was within 10 seconds and has more characters than fresh (e.g. 29AB22658 [9 chars] vs 29A2265 [7 chars]):
-        if (
-            ageMs < 10_000 &&
-            cleanRecent.length > cleanFresh.length &&
-            (cleanRecent.startsWith(cleanFresh.slice(0, 3)) || cleanFresh.startsWith(cleanRecent.slice(0, 3)))
-        ) {
-            console.log(`[AI] Preferring more complete recent plate "${recent.plate}" (${cleanRecent.length} chars) over truncated fresh plate "${fresh.plate}" (${cleanFresh.length} chars)`);
-            return recent;
-        }
-        return fresh;
-    }
-    if (fresh) return fresh;
-    if (recent && Date.now() - Date.parse(recent.timestamp) < 30_000) return recent;
+    // Last resort: a recent (up to 30s) realtime detection.
+    if (recent && recentAgeMs < 30_000) return { detection: recent, snapshot: cropSnapshot(recent.crop), snapshotIsCrop: true };
     throw new Error("Không nhận diện được biển số xe trước camera");
 }

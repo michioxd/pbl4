@@ -9,7 +9,11 @@ import { detectionProvider, plateDetectionEventSchema, subscribePlatePreviews, t
 import { audit } from "../audit.ts";
 import { subscribeRfidProcess, type RfidProcessStatus } from "../sessions/rfid-events.ts";
 
+import { getGateWorkflow } from "../sessions/gate-workflow.ts";
+
 export const gatesRouter = router({
+    workflow: protectedProcedure.input(z.object({ gateId: z.string().uuid(), direction: z.enum(["ENTRY", "EXIT"]) }))
+        .query(({ ctx, input }) => getGateWorkflow(input.gateId, input.direction, ctx.db)),
     rfidStatus: protectedProcedure
         .input(z.object({ gateId: z.string().uuid() }))
         .subscription(async function* ({ input, signal }) {

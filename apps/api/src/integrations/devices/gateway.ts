@@ -2,8 +2,8 @@ import { z } from "zod";
 import mqtt, { type MqttClient } from "mqtt";
 import { config } from "../../config.ts";
 import { db } from "../../db/client.ts";
-import { devices, deviceEvents } from "../../db/schema/index.ts";
-import { eq } from "drizzle-orm";
+import { devices, deviceEvents, parkingSpaces, auditLogs } from "../../db/schema/index.ts";
+import { eq, inArray } from "drizzle-orm";
 
 export const deviceCapabilitySchema = z.enum([
     "rfid.read",
@@ -13,6 +13,7 @@ export const deviceCapabilitySchema = z.enum([
     "barrier.status",
     "display.show_message",
     "buzzer.beep",
+    "ping",
 ]);
 
 export type DeviceCapability = z.infer<typeof deviceCapabilitySchema>;
@@ -90,6 +91,8 @@ const commandAckSchema = z.object({
 export interface DeviceGateway {
     getDeviceStatus(deviceId: string): Promise<DeviceStatus>;
     requestCommand(command: DeviceCommandRequest): Promise<DeviceCommandResult>;
+    /** IDs of devices that have actually registered/sent state over MQTT (live snapshot), not stale DB rows. */
+    listOnlineDeviceIds(): string[];
 }
 
 export type DeviceSnapshot = z.infer<typeof deviceRegistrationSchema> & {
@@ -112,7 +115,9 @@ export class MqttDeviceGateway implements DeviceGateway {
     private readonly client: MqttClient;
     private readonly snapshots = new Map<string, DeviceSnapshot>();
     private readonly pending = new Map<string, (result: DeviceCommandResult) => void>();
+    private readonly welcomed = new Set<string>();
     private readonly prefix: string;
+    private readonly heartbeatTimer: ReturnType<typeof setInterval>;
 
     constructor() {
         this.prefix = config.mqttTopicPrefix;
@@ -143,12 +148,45 @@ export class MqttDeviceGateway implements DeviceGateway {
                     );
                 });
         });
-        this.client.on("message", (topic, payload) => {
-            void this.handleMessage(topic, payload).catch((error: unknown) => {
+        this.client.on("message", (topic, payload, packet) => {
+            void this.handleMessage(topic, payload, packet.retain).catch((error: unknown) => {
                 console.error("[MQTT] message handling failed:", error instanceof Error ? error.message : error);
             });
         });
+        this.client.on("close", () => this.welcomed.clear());
         this.client.on("error", (error) => console.error("[MQTT] client error:", error.message));
+        this.heartbeatTimer = setInterval(() => void this.heartbeat(), config.deviceHeartbeatMs);
+        if (this.heartbeatTimer.unref) this.heartbeatTimer.unref();
+    }
+
+    // Actively ping every device with a live snapshot. A device that stops answering
+    // (or has only a stale DB row) is marked OFFLINE so command routing never waits on it.
+    private async heartbeat(): Promise<void> {
+        if (!this.client.connected) return;
+        for (const deviceId of this.listOnlineDeviceIds()) {
+            try {
+                const result = await this.requestCommand({
+                    deviceId,
+                    capability: "ping",
+                    payload: {},
+                    timeoutMs: 5000,
+                });
+                if (result.status !== "ACCEPTED") await this.markOffline(deviceId);
+            } catch {
+                await this.markOffline(deviceId);
+            }
+        }
+    }
+
+    private async markOffline(deviceId: string): Promise<void> {
+        const snapshot = this.snapshots.get(deviceId);
+        if (snapshot) snapshot.online = false;
+        await db
+            .update(devices)
+            .set({ status: "OFFLINE", updatedAt: new Date() })
+            .where(eq(devices.id, deviceId));
+        this.publishUpdate(deviceId, "OFFLINE", "availability");
+        console.warn(`[MQTT] Device ${deviceId} did not answer ping; marked OFFLINE`);
     }
 
     async getDeviceStatus(deviceId: string): Promise<DeviceStatus> {
@@ -159,6 +197,12 @@ export class MqttDeviceGateway implements DeviceGateway {
             lastSeenAt: snapshot?.lastSeenAt,
             firmwareVersion: snapshot?.firmwareVersion,
         };
+    }
+
+    listOnlineDeviceIds(): string[] {
+        return [...this.snapshots.entries()]
+            .filter(([, snapshot]) => snapshot.online)
+            .map(([id]) => id);
     }
 
     async requestCommand(command: DeviceCommandRequest): Promise<DeviceCommandResult> {
@@ -194,7 +238,70 @@ export class MqttDeviceGateway implements DeviceGateway {
         });
     }
 
-    private async handleMessage(topic: string, raw: Buffer): Promise<void> {
+    private async syncSlots(deviceId: string, slots: { id: string; occupied: boolean }[]): Promise<void> {
+        try {
+            const codes = slots.map((slot) => slot.id);
+            const rows = await db.select().from(parkingSpaces).where(inArray(parkingSpaces.code, codes));
+            const byCode = new Map(rows.map((space) => [space.code, space]));
+            for (const slot of slots) {
+                const space = byCode.get(slot.id);
+                if (!space) {
+                    console.warn(`[MQTT] No parking space for slot code "${slot.id}" (device ${deviceId})`);
+                    continue;
+                }
+                const desired = slot.occupied ? "OCCUPIED" : "AVAILABLE";
+                if (space.status === desired) continue;
+                // Never overwrite an operator-reserved or maintenance state from a sensor.
+                if (space.status === "RESERVED" || space.status === "MAINTENANCE") {
+                    console.warn(`[MQTT] Ignoring sensor for ${space.code}: operator set ${space.status}`);
+                    continue;
+                }
+                await db.update(parkingSpaces).set({ status: desired, updatedAt: new Date() }).where(eq(parkingSpaces.id, space.id));
+                await db.insert(auditLogs).values({
+                    actorUsername: "system-sensor",
+                    action: "SPACE_OCCUPANCY_CHANGED",
+                    resourceType: "parking_space",
+                    resourceId: space.id,
+                    reason: `${deviceId} slot "${slot.id}" -> ${desired}`,
+                    before: { status: space.status },
+                    after: { status: desired },
+                });
+                console.log(`[MQTT] slot ${slot.id} -> ${desired}`);
+            }
+        } catch (error) {
+            console.error("[MQTT] slot sync failed:", error instanceof Error ? error.message : error);
+        }
+    }
+
+    private async welcomeDevice(deviceId: string): Promise<void> {
+        if (this.welcomed.has(deviceId)) return;
+        this.welcomed.add(deviceId);
+        try {
+            const snapshot = this.snapshots.get(deviceId);
+            const hasDisplay = snapshot
+                ? !!snapshot.display
+                : await db.select({ capabilities: devices.capabilities }).from(devices)
+                    .where(eq(devices.id, deviceId))
+                    .then((rows) => rows[0]?.capabilities.includes("display.show_message"));
+            if (!hasDisplay) {
+                this.welcomed.delete(deviceId);
+                return;
+            }
+            const result = await this.requestCommand({
+                deviceId,
+                capability: "display.show_message",
+                payload: { line1: "PBL4 PARKING", line2: "MOI QUET THE", durationMs: 5000 },
+                timeoutMs: 5000,
+            });
+            if (result.status !== "ACCEPTED") this.welcomed.delete(deviceId);
+            console.log(`[MQTT] welcome LCD ${deviceId}: ${result.status} (${result.message ?? ""})`);
+        } catch (error) {
+            this.welcomed.delete(deviceId);
+            console.error("[MQTT] welcome LCD failed:", error instanceof Error ? error.message : error);
+        }
+    }
+
+    private async handleMessage(topic: string, raw: Buffer, retained = false): Promise<void> {
         console.log(`[MQTT] IoT message received: ${topic} ${raw.toString("utf8")}`);
         const parts = topic.split("/");
         const kind = parts.at(-1);
@@ -205,6 +312,7 @@ export class MqttDeviceGateway implements DeviceGateway {
                 console.error("[MQTT] invalid availability:", availability);
                 return;
             }
+            if (availability === "offline" || !retained) this.welcomed.delete(parts[2]);
             await db
                 .update(devices)
                 .set({
@@ -281,6 +389,7 @@ export class MqttDeviceGateway implements DeviceGateway {
                     lastSeenAt: new Date().toISOString(),
                 });
                 this.publishUpdate(registration.data.deviceId, "ONLINE", "registration");
+                if (!retained) void this.welcomeDevice(registration.data.deviceId);
                 console.log(
                     `[MQTT] ${existing ? "device reconnected" : "new device connected"}: ` +
                         `${registration.data.deviceId} (${registration.data.slots.length} slots)`,
@@ -321,6 +430,8 @@ export class MqttDeviceGateway implements DeviceGateway {
                     updatedAt: new Date(),
                 })
                 .where(eq(devices.id, state.data.deviceId));
+            if (!retained && state.data.online !== false) void this.welcomeDevice(state.data.deviceId);
+            if (state.data.slots?.length) void this.syncSlots(state.data.deviceId, state.data.slots);
             return;
         }
         if (kind === "command-ack") {
@@ -368,14 +479,20 @@ export class MqttDeviceGateway implements DeviceGateway {
                     console.log(
                         `[MQTT] Triggering RFID workflow for ${event.data.deviceId}: UID=${payload.uid}, direction=${payload.direction ?? "auto"}`,
                     );
-                    void import("../../modules/sessions/rfid-service.ts")
-                        .then(({ handleRfidScan }) =>
-                            handleRfidScan({
-                                uid: payload.uid!,
+                    const uid = payload.uid.trim().toUpperCase();
+                    void import("../../modules/sessions/gate-workflow.ts")
+                        .then(({ handleGateRfid }) =>
+                            handleGateRfid({ uid, direction: payload.direction, deviceId: event.data.deviceId }),
+                        )
+                        .catch(async () => {
+                            // No live detection context (e.g. shared reader without camera): self-capture plate.
+                            const { handleRfidScan } = await import("../../modules/sessions/rfid-service.ts");
+                            return handleRfidScan({
+                                uid,
                                 direction: payload.direction,
                                 deviceId: event.data.deviceId,
-                            }),
-                        )
+                            });
+                        })
                         .catch((err: unknown) => {
                             console.error("[MQTT] RFID scan workflow failed:", err instanceof Error ? err.message : err);
                         });
@@ -400,6 +517,10 @@ export class MqttDeviceGateway implements DeviceGateway {
 export class MockDeviceGateway implements DeviceGateway {
     async getDeviceStatus(deviceId: string): Promise<DeviceStatus> {
         return { deviceId, online: false };
+    }
+
+    listOnlineDeviceIds(): string[] {
+        return [];
     }
 
     async requestCommand(command: DeviceCommandRequest): Promise<DeviceCommandResult> {

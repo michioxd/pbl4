@@ -15,6 +15,7 @@ export const config = {
     mqttUsername: process.env.MQTT_USERNAME ?? Bun.env.MQTT_USERNAME,
     mqttPassword: process.env.MQTT_PASSWORD ?? Bun.env.MQTT_PASSWORD,
     mqttTopicPrefix: process.env.MQTT_TOPIC_PREFIX ?? Bun.env.MQTT_TOPIC_PREFIX ?? "pbl4",
+    deviceHeartbeatMs: Number(process.env.DEVICE_HEARTBEAT_MS ?? Bun.env.DEVICE_HEARTBEAT_MS ?? 15_000),
     cameraMode: process.env.CAMERA_MODE ?? Bun.env.CAMERA_MODE ?? "mock",
     cameraRelayUrl: process.env.CAMERA_RELAY_URL ?? Bun.env.CAMERA_RELAY_URL ?? "http://127.0.0.1:8080",
     cameraRelayToken: process.env.CAMERA_RELAY_TOKEN ?? Bun.env.CAMERA_RELAY_TOKEN,

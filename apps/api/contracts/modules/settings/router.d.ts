@@ -33,6 +33,8 @@ export declare const settingsRouter: import("@trpc/server").TRPCBuiltRouter<{
             value: {
                 siteName: string;
                 contactPhone?: string | undefined;
+                entryBarrierAutoCloseSeconds?: number | undefined;
+                exitBarrierAutoCloseSeconds?: number | undefined;
             };
         };
         output: {

@@ -32,6 +32,7 @@ export declare const detectorWireSchema: z.ZodEffects<z.ZodObject<{
         height: number;
     }>;
     confidence: z.ZodOptional<z.ZodNumber>;
+    crop: z.ZodOptional<z.ZodString>;
     timestamp: z.ZodString;
 }, "strict", z.ZodTypeAny, {
     type: "license_plate_detected";
@@ -51,6 +52,7 @@ export declare const detectorWireSchema: z.ZodEffects<z.ZodObject<{
     };
     timestamp: string;
     confidence?: number | undefined;
+    crop?: string | undefined;
 }, {
     type: "license_plate_detected";
     schemaVersion: 1;
@@ -69,6 +71,7 @@ export declare const detectorWireSchema: z.ZodEffects<z.ZodObject<{
     };
     timestamp: string;
     confidence?: number | undefined;
+    crop?: string | undefined;
 }>, {
     type: "license_plate_detected";
     schemaVersion: 1;
@@ -87,6 +90,7 @@ export declare const detectorWireSchema: z.ZodEffects<z.ZodObject<{
     };
     timestamp: string;
     confidence?: number | undefined;
+    crop?: string | undefined;
 }, {
     type: "license_plate_detected";
     schemaVersion: 1;
@@ -105,6 +109,7 @@ export declare const detectorWireSchema: z.ZodEffects<z.ZodObject<{
     };
     timestamp: string;
     confidence?: number | undefined;
+    crop?: string | undefined;
 }>;
 export type DetectorWireEvent = z.infer<typeof detectorWireSchema>;
 export declare class DetectorWsConsumer {

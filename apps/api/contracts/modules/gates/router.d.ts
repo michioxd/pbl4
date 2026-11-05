@@ -16,6 +16,14 @@ export declare const gatesRouter: import("@trpc/server").TRPCBuiltRouter<{
     };
     transformer: false;
 }, import("@trpc/server").TRPCDecorateCreateRouterOptions<{
+    workflow: import("@trpc/server").TRPCQueryProcedure<{
+        input: {
+            gateId: string;
+            direction: "ENTRY" | "EXIT";
+        };
+        output: import("../sessions/gate-workflow.ts").GateWorkflow;
+        meta: object;
+    }>;
     rfidStatus: import("@trpc/server").TRPCSubscriptionProcedure<{
         input: {
             gateId: string;

@@ -9,13 +9,15 @@ import {
     parkingSessions,
     parkingSpaces,
     parkingZones,
+    payments,
     plateDetections,
     pricingRules,
     rfidTags,
+    systemSettings,
     vehicles,
 } from "../../db/schema/index.ts";
 import { deviceGateway } from "../../integrations/devices/gateway.ts";
-import { resolvePlateDetection } from "../../integrations/ai/provider.ts";
+import { resolvePlateDetection, type ResolvedPlateEvidence } from "../../integrations/ai/provider.ts";
 import { calculateFeeVnd, type PricingSnapshot } from "./pricing.ts";
 import { publishRfidProcess } from "./rfid-events.ts";
 
@@ -41,18 +43,48 @@ const snapshotOf = (rule: typeof pricingRules.$inferSelect): PricingSnapshot => 
     maxDailyFeeVnd: rule.maxDailyFeeVnd,
 });
 
-async function sendLcdMessage(
+const snapshotDataUrl = (snapshot: { mimeType: string; base64: string } | null): string | null =>
+    snapshot ? `data:${snapshot.mimeType};base64,${snapshot.base64}` : null;
+
+const cropSnapshotOf = (crop?: string | null): { mimeType: "image/jpeg"; base64: string } | null =>
+    crop ? { mimeType: "image/jpeg", base64: crop } : null;
+
+// Resolve the device a capability command should target. Order of preference:
+//   1. the explicit deviceId (when it has the capability),
+//   2. an actually-online device (live MQTT snapshot) with the capability — gate match preferred,
+//   3. any active device with the capability (last resort).
+// This prevents commands from being sent to stale DB rows (e.g. the seed device) that
+// never actually registered over MQTT, which caused 30s timeouts and dead barriers.
+function resolveDevice(
+    devList: { id: string; gateId: string | null; capabilities: string[] }[],
+    deviceId: string | undefined,
+    gateId: string,
+    capability: string,
+): { id: string; gateId: string | null; capabilities: string[] } | undefined {
+    const capable = devList.filter((d) => d.capabilities.includes(capability));
+    const onlineIds = new Set(deviceGateway.listOnlineDeviceIds());
+    const isOnline = (d: { id: string }) => onlineIds.has(d.id);
+    const byId = deviceId ? capable.find((d) => d.id === deviceId) : undefined;
+    return (
+        byId ??
+        capable.find((d) => d.gateId === gateId && isOnline(d)) ??
+        capable.find((d) => isOnline(d)) ??
+        capable.find((d) => d.gateId === gateId) ??
+        capable[0]
+    );
+}
+
+export async function sendLcdMessage(
     dbClient: DB,
     deviceId: string | undefined,
     gateId: string,
     line1: string,
     line2: string,
+    direction?: "ENTRY" | "EXIT",
+    idle = false,
 ): Promise<void> {
     const devList = await dbClient.select().from(devices).where(eq(devices.isActive, true));
-    const target =
-        (deviceId && devList.find((d) => d.id === deviceId && d.capabilities.includes("display.show_message"))) ??
-        devList.find((d) => d.gateId === gateId && d.capabilities.includes("display.show_message")) ??
-        devList.find((d) => d.capabilities.includes("display.show_message"));
+    const target = resolveDevice(devList, deviceId, gateId, "display.show_message");
     if (!target) {
         console.warn("[RFID] No LCD display found to show message");
         return;
@@ -62,13 +94,13 @@ async function sendLcdMessage(
         .requestCommand({
             deviceId: target.id,
             capability: "display.show_message",
-            payload: { line1: line1.slice(0, 16), line2: line2.slice(0, 16), durationMs: 5000 },
+            payload: { line1: line1.slice(0, 16), line2: line2.slice(0, 16), durationMs: 5000, barrier: direction, idle },
             timeoutMs: 5000,
         })
         .catch((err) => console.warn(`[RFID] LCD command error:`, err instanceof Error ? err.message : err));
 }
 
-async function openBarrier(
+export async function openBarrier(
     dbClient: DB,
     deviceId: string | undefined,
     gateId: string,
@@ -76,13 +108,9 @@ async function openBarrier(
     idempotencyKey: string,
 ): Promise<void> {
     const devList = await dbClient.select().from(devices).where(eq(devices.isActive, true));
-    const target =
-        (deviceId && devList.find((d) => d.id === deviceId && d.capabilities.includes("barrier.open"))) ??
-        devList.find((d) => d.gateId === gateId && d.capabilities.includes("barrier.open")) ??
-        devList.find((d) => d.capabilities.includes("barrier.open"));
+    const target = resolveDevice(devList, deviceId, gateId, "barrier.open");
     if (!target) {
-        console.warn(`[RFID] No barrier device found for direction ${direction}`);
-        return;
+        throw new TRPCError({ code: "PRECONDITION_FAILED", message: `Chưa cấu hình barrier ${direction}` });
     }
     console.log(`[RFID] Opening barrier on ${target.id} (${direction})`);
     const result = await deviceGateway.requestCommand({
@@ -93,8 +121,47 @@ async function openBarrier(
         timeoutMs: 30000,
     });
     if (result.status !== "ACCEPTED") {
-        console.warn(`[RFID] Barrier open failed: ${result.message ?? result.status}`);
+        throw new TRPCError({ code: "PRECONDITION_FAILED", message: `Barrier không mở: ${result.message ?? result.status}` });
     }
+    await scheduleBarrierClose(dbClient, target.id, gateId, direction);
+}
+
+const autoCloseTimer = new Map<string, NodeJS.Timeout>();
+async function scheduleBarrierClose(
+    dbClient: DB,
+    deviceId: string,
+    gateId: string,
+    direction: "ENTRY" | "EXIT",
+): Promise<void> {
+    const [row] = await dbClient.select().from(systemSettings).where(eq(systemSettings.key, "preferences")).limit(1);
+    const value = row?.value as
+        | { entryBarrierAutoCloseSeconds?: number | null; exitBarrierAutoCloseSeconds?: number | null }
+        | undefined;
+    const seconds = (direction === "ENTRY" ? value?.entryBarrierAutoCloseSeconds : value?.exitBarrierAutoCloseSeconds) ?? 5;
+    const key = `${deviceId}:${direction}`;
+    const existing = autoCloseTimer.get(key);
+    if (existing) clearTimeout(existing);
+    autoCloseTimer.delete(key);
+    if (seconds === 0) return; // Only an explicit 0 disables auto-close.
+
+    console.log(`[RFID] Scheduled auto-close ${direction} on ${deviceId} (gate ${gateId}) in ${seconds}s`);
+    const timer = setTimeout(() => {
+        autoCloseTimer.delete(key);
+        console.log(`[RFID] Auto-closing barrier ${direction} on ${deviceId} after ${seconds}s`);
+        void deviceGateway
+            .requestCommand({
+                deviceId,
+                capability: "barrier.close",
+                payload: { barrier: direction },
+                timeoutMs: 30000,
+            })
+            .then((res) => {
+                if (res.status !== "ACCEPTED")
+                    console.warn(`[RFID] Barrier auto-close failed: ${res.message ?? res.status}`);
+            })
+            .catch((err) => console.warn(`[RFID] Barrier auto-close error:`, err instanceof Error ? err.message : err));
+    }, seconds * 1000);
+    autoCloseTimer.set(key, timer);
 }
 
 export interface HandleRfidScanInput {
@@ -104,6 +171,8 @@ export interface HandleRfidScanInput {
     gateId?: string;
     dbClient?: DB;
     userId?: string;
+    detection?: import("../../integrations/ai/detector-ws.ts").DetectorWireEvent;
+    automaticVisitorExit?: boolean;
 }
 
 export interface HandleRfidScanResult {
@@ -118,9 +187,19 @@ export interface HandleRfidScanResult {
 }
 
 export async function handleRfidScan(input: HandleRfidScanInput): Promise<HandleRfidScanResult> {
-    const dbClient = input.dbClient ?? db;
+    return (input.dbClient ?? db).transaction(async (tx) => {
+        // Serialize admission/card reuse and capacity checks across API instances.
+        await tx.execute(sql`SELECT pg_advisory_xact_lock(724104)`);
+        return processRfidScan({ ...input, dbClient: tx as unknown as DB });
+    });
+}
+
+async function processRfidScan(input: HandleRfidScanInput): Promise<HandleRfidScanResult> {
+    const dbClient = input.dbClient!;
     const cleanUid = input.uid.trim();
-    const upperUid = cleanUid.toUpperCase();
+    const upperUid = cleanUid.toUpperCase().replace(/:/g, "");
+    if (!input.automaticVisitorExit && !/^[0-9A-F]{4,64}$/.test(upperUid))
+        throw new TRPCError({ code: "BAD_REQUEST", message: "Mã thẻ RFID không hợp lệ" });
     console.log(`[RFID] handleRfidScan starting: UID=${cleanUid}, direction=${input.direction ?? "auto"}, deviceId=${input.deviceId ?? "N/A"}`);
 
     // 1. Look up RFID tag in DB (to determine if member)
@@ -148,7 +227,7 @@ export async function handleRfidScan(input: HandleRfidScanInput): Promise<Handle
         // If member or visitor has an active session, default to EXIT; otherwise ENTRY
         const activeWhere = member
             ? eq(parkingSessions.vehicleId, member.id)
-            : eq(sql`REPLACE(UPPER(${parkingSessions.licensePlate}), '-', '')`, upperUid.replace(/:/g, ""));
+            : eq(parkingSessions.notes, `RFID:${upperUid}`);
         const [activeSession] = await dbClient
             .select({ id: parkingSessions.id })
             .from(parkingSessions)
@@ -169,10 +248,7 @@ export async function handleRfidScan(input: HandleRfidScanInput): Promise<Handle
             .where(and(eq(gates.isActive, true), or(eq(gates.type, direction), eq(gates.type, "BOTH"))))
             .limit(1);
     }
-    if (!gate) {
-        [gate] = await dbClient.select().from(gates).where(eq(gates.isActive, true)).limit(1);
-    }
-    if (!gate) {
+    if (!gate || !gate.isActive || (gate.type !== direction && gate.type !== "BOTH")) {
         throw new TRPCError({ code: "PRECONDITION_FAILED", message: "Chưa cấu hình cổng kiểm soát" });
     }
 
@@ -180,13 +256,18 @@ export async function handleRfidScan(input: HandleRfidScanInput): Promise<Handle
     const nowIso = new Date().toISOString();
 
     // 4. Capture & Detect Plate from Camera
-    let capture;
+    let evidence: ResolvedPlateEvidence;
     try {
-        capture = await resolvePlateDetection(direction === "ENTRY" ? "entry" : "exit");
+        evidence = input.detection
+            ? { detection: input.detection, snapshot: cropSnapshotOf(input.detection.crop), snapshotIsCrop: true }
+            : await resolvePlateDetection(direction === "ENTRY" ? "entry" : "exit");
+        const detected = evidence.detection;
+        if (detected.camera !== direction.toLowerCase() || Math.abs(Date.now() - Date.parse(detected.timestamp)) > 5000)
+            throw new Error("Biển số nhận diện đã hết hạn hoặc sai cổng");
     } catch (err) {
         const errorMsg = (err as Error).message ?? "Không nhận diện được biển số trước camera";
         console.warn(`[RFID] Plate detection failed: ${errorMsg}`);
-        await sendLcdMessage(dbClient, input.deviceId, gateId, "BIEN SO KHONG", "HOP LE");
+        await sendLcdMessage(dbClient, input.deviceId, gateId, "BIEN SO KHONG", "HOP LE", direction);
         publishRfidProcess({
             gateId,
             direction,
@@ -202,13 +283,18 @@ export async function handleRfidScan(input: HandleRfidScanInput): Promise<Handle
         throw new TRPCError({ code: "BAD_REQUEST", message: errorMsg });
     }
 
+    const capture = evidence.detection;
     const rawPlate = capture.plate;
     const normalizedPlate = normalizePlate(rawPlate);
+    const snapshotUrl = snapshotDataUrl(evidence.snapshot);
+    // When the snapshot is already a server-side plate crop, there is no full-frame bbox
+    // to apply on the client; render the crop as-is (contain) instead of double-cropping.
+    const displayBox = evidence.snapshotIsCrop ? null : normalizeDetectorBox(capture);
 
     // 5. Validate Vietnamese Plate Format
     if (!validVietnamesePlate(normalizedPlate)) {
         console.warn(`[RFID] Invalid plate format: "${rawPlate}" (${normalizedPlate})`);
-        await sendLcdMessage(dbClient, input.deviceId, gateId, "BIEN SO KHONG", "HOP LE");
+        await sendLcdMessage(dbClient, input.deviceId, gateId, "BIEN SO KHONG", "HOP LE", direction);
         publishRfidProcess({
             gateId,
             direction,
@@ -224,13 +310,30 @@ export async function handleRfidScan(input: HandleRfidScanInput): Promise<Handle
         throw new TRPCError({ code: "BAD_REQUEST", message: "Biển số xe không đúng định dạng Việt Nam" });
     }
 
+    const [registeredVehicle] = await dbClient.select().from(vehicles)
+        .where(eq(vehicles.normalizedPlate, normalizedPlate)).limit(1);
+    if (registeredVehicle && (!member || member.id !== registeredVehicle.id)) {
+        await sendLcdMessage(dbClient, input.deviceId, gateId, "THE KHONG KHOP", "VUI LONG DOI THE", direction);
+        throw new TRPCError({ code: "BAD_REQUEST", message: "Xe đã đăng ký: vui lòng quẹt đúng thẻ của xe" });
+    }
+    if (tag && !member)
+        throw new TRPCError({ code: "FORBIDDEN", message: "Thẻ gắn với xe không hoạt động" });
+    if (input.automaticVisitorExit && (direction !== "EXIT" || registeredVehicle || member))
+        throw new TRPCError({ code: "FORBIDDEN", message: "Xe đăng ký phải quẹt thẻ khi ra" });
+
     // 6. Branch on Direction: ENTRY or EXIT
     if (direction === "ENTRY") {
+        const [usedCard] = await dbClient.select({ id: parkingSessions.id }).from(parkingSessions)
+            .where(and(eq(parkingSessions.notes, `RFID:${upperUid}`), sql`${parkingSessions.status} NOT IN ('COMPLETED','CANCELLED')`)).limit(1);
+        if (usedCard) {
+            await sendLcdMessage(dbClient, input.deviceId, gateId, "THE DANG SU DUNG", "VUI LONG DOI THE", direction);
+            throw new TRPCError({ code: "CONFLICT", message: "Thẻ đang gắn với xe trong bãi; vui lòng nhận thẻ khác" });
+        }
         // Case: Member entering
         if (member) {
             if (normalizedPlate !== member.normalizedPlate) {
                 console.warn(`[RFID] Member plate mismatch: detected="${rawPlate}", expected="${member.licensePlate}"`);
-                await sendLcdMessage(dbClient, input.deviceId, gateId, "BIEN SO KHONG", "KHOP VOI THE");
+                await sendLcdMessage(dbClient, input.deviceId, gateId, "BIEN SO KHONG", "KHOP VOI THE", direction);
                 publishRfidProcess({
                     gateId,
                     direction: "ENTRY",
@@ -250,7 +353,7 @@ export async function handleRfidScan(input: HandleRfidScanInput): Promise<Handle
         // Check if vehicle already has an active session
         const activeWhere = member
             ? eq(parkingSessions.vehicleId, member.id)
-            : eq(parkingSessions.licensePlate, rawPlate);
+            : eq(sql`regexp_replace(upper(${parkingSessions.licensePlate}), '[^A-Z0-9]', '', 'g')`, normalizedPlate);
         const [alreadyParked] = await dbClient
             .select({ id: parkingSessions.id })
             .from(parkingSessions)
@@ -259,7 +362,7 @@ export async function handleRfidScan(input: HandleRfidScanInput): Promise<Handle
 
         if (alreadyParked) {
             console.warn(`[RFID] Vehicle already in lot: ${rawPlate}`);
-            await sendLcdMessage(dbClient, input.deviceId, gateId, "XE DANG TRONG BAI", "KHONG THE VAO");
+            await sendLcdMessage(dbClient, input.deviceId, gateId, "XE DANG TRONG BAI", "KHONG THE VAO", direction);
             publishRfidProcess({
                 gateId,
                 direction: "ENTRY",
@@ -292,7 +395,7 @@ export async function handleRfidScan(input: HandleRfidScanInput): Promise<Handle
 
         if (!availableSpace) {
             console.warn(`[RFID] Parking lot full for ${vehicleType}`);
-            await sendLcdMessage(dbClient, input.deviceId, gateId, "BAI DO DA DAY", "VUI LONG QUAY LAI");
+            await sendLcdMessage(dbClient, input.deviceId, gateId, "BAI DO DA DAY", "VUI LONG QUAY LAI", direction);
             publishRfidProcess({
                 gateId,
                 direction: "ENTRY",
@@ -342,9 +445,11 @@ export async function handleRfidScan(input: HandleRfidScanInput): Promise<Handle
                     gateId,
                     plateNumber: rawPlate,
                     confidence: String(capture.confidence ?? 0),
-                    boundingBox: normalizeDetectorBox(capture),
+                    boundingBox: displayBox,
+                    snapshotUrl,
                     capturedAt: new Date(capture.timestamp),
                 })
+                .onConflictDoUpdate({ target: plateDetections.externalEventId, set: { plateNumber: rawPlate } })
                 .returning({ id: plateDetections.id });
 
             const [session] = await tx
@@ -371,6 +476,11 @@ export async function handleRfidScan(input: HandleRfidScanInput): Promise<Handle
                 .set({ status: "OCCUPIED", updatedAt: new Date() })
                 .where(eq(parkingSpaces.id, availableSpace.space.id));
 
+            await tx.insert(auditLogs).values({
+                actorId: input.userId ?? null, actorUsername: "system-rfid", action: "SESSION_ENTRY",
+                resourceType: "parking_session", resourceId: session!.id,
+                reason: `${rawPlate} / RFID:${upperUid}`,
+            });
             return session;
         });
 
@@ -379,8 +489,9 @@ export async function handleRfidScan(input: HandleRfidScanInput): Promise<Handle
             dbClient,
             input.deviceId,
             gateId,
-            "MOI VAO BAI",
-            member ? "THE THANH VIEN" : "KHACH VANG LAI",
+            "QUET THANH CONG",
+            "MOI XE VAO",
+            direction,
         );
         await openBarrier(dbClient, input.deviceId, gateId, "ENTRY", sessionResult!.id);
 
@@ -399,6 +510,8 @@ export async function handleRfidScan(input: HandleRfidScanInput): Promise<Handle
             accepted: true,
             message: successMessage,
             occurredAt: new Date().toISOString(),
+            snapshotUrl,
+            boundingBox: displayBox,
         });
 
         return {
@@ -415,7 +528,7 @@ export async function handleRfidScan(input: HandleRfidScanInput): Promise<Handle
         // 1. If Member: verify plate matches member registered plate
         if (member && normalizedPlate !== member.normalizedPlate) {
             console.warn(`[RFID] Member exit plate mismatch: detected="${rawPlate}", expected="${member.licensePlate}"`);
-            await sendLcdMessage(dbClient, input.deviceId, gateId, "BIEN SO KHONG", "KHOP VOI THE");
+            await sendLcdMessage(dbClient, input.deviceId, gateId, "BIEN SO KHONG", "KHOP VOI THE", direction);
             publishRfidProcess({
                 gateId,
                 direction: "EXIT",
@@ -449,8 +562,6 @@ export async function handleRfidScan(input: HandleRfidScanInput): Promise<Handle
                         or(
                             eq(parkingSessions.notes, `RFID:${upperUid}`),
                             eq(parkingSessions.notes, `RFID:${cleanUid}`),
-                            sql`${parkingSessions.notes} ILIKE ${'%' + cleanUid + '%'}`,
-                            sql`${parkingSessions.notes} ILIKE ${'%' + upperUid.replace(/:/g, "") + '%'}`,
                         ),
                         sql`${parkingSessions.status} NOT IN ('COMPLETED','CANCELLED')`,
                     ),
@@ -459,7 +570,7 @@ export async function handleRfidScan(input: HandleRfidScanInput): Promise<Handle
         }
 
         // If not found by RFID UID, look up by detected license plate
-        if (!activeSession) {
+        if (!activeSession && input.automaticVisitorExit) {
             [activeSession] = await dbClient
                 .select()
                 .from(parkingSessions)
@@ -467,7 +578,7 @@ export async function handleRfidScan(input: HandleRfidScanInput): Promise<Handle
                     and(
                         or(
                             eq(parkingSessions.licensePlate, rawPlate),
-                            eq(sql`REPLACE(UPPER(${parkingSessions.licensePlate}), '-', '')`, normalizedPlate),
+                            eq(sql`regexp_replace(upper(${parkingSessions.licensePlate}), '[^A-Z0-9]', '', 'g')`, normalizedPlate),
                         ),
                         sql`${parkingSessions.status} NOT IN ('COMPLETED','CANCELLED')`,
                     ),
@@ -477,7 +588,7 @@ export async function handleRfidScan(input: HandleRfidScanInput): Promise<Handle
 
         if (!activeSession) {
             console.warn(`[RFID] No active session found for exit: "${rawPlate}", RFID=${upperUid}`);
-            await sendLcdMessage(dbClient, input.deviceId, gateId, "KHONG TIM THAY", "XE TRONG BAI");
+            await sendLcdMessage(dbClient, input.deviceId, gateId, "KHONG TIM THAY", "XE TRONG BAI", direction);
             publishRfidProcess({
                 gateId,
                 direction: "EXIT",
@@ -496,18 +607,9 @@ export async function handleRfidScan(input: HandleRfidScanInput): Promise<Handle
         // 3. Compare Exit Plate with Entry Plate
         const entryNormalized = normalizePlate(activeSession.licensePlate);
         const exactMatch = entryNormalized === normalizedPlate;
-        // Also support partial match when same RFID card is used (e.g. 29A2265 vs 29AB22658)
-        const partialMatch =
-            (entryNormalized.startsWith(normalizedPlate.slice(0, 3)) &&
-                entryNormalized.slice(-4) === normalizedPlate.slice(-4)) ||
-            (normalizedPlate.startsWith(entryNormalized.slice(0, 3)) &&
-                normalizedPlate.slice(-4) === entryNormalized.slice(-4)) ||
-            (entryNormalized.startsWith(normalizedPlate.slice(0, 3)) && entryNormalized.includes(normalizedPlate.slice(3))) ||
-            (normalizedPlate.startsWith(entryNormalized.slice(0, 3)) && normalizedPlate.includes(entryNormalized.slice(3)));
-
-        if (!exactMatch && !partialMatch) {
+        if (!exactMatch || (input.automaticVisitorExit && activeSession.vehicleId)) {
             console.warn(`[RFID] Exit plate "${rawPlate}" does not match entry plate "${activeSession.licensePlate}"`);
-            await sendLcdMessage(dbClient, input.deviceId, gateId, "BIEN SO KHONG", "KHOP LUC VAO");
+            await sendLcdMessage(dbClient, input.deviceId, gateId, "BIEN SO KHONG", "KHOP LUC VAO", direction);
             publishRfidProcess({
                 gateId,
                 direction: "EXIT",
@@ -526,9 +628,6 @@ export async function handleRfidScan(input: HandleRfidScanInput): Promise<Handle
             });
         }
 
-        // If matched partially with entry plate, use the full official plate from session
-        const finalPlate = exactMatch ? rawPlate : activeSession.licensePlate;
-
         // 4. Calculate Fee
         const exitTime = new Date();
         const durationMinutes = Math.max(0, Math.ceil((exitTime.getTime() - activeSession.entryTime.getTime()) / 60000));
@@ -544,7 +643,10 @@ export async function handleRfidScan(input: HandleRfidScanInput): Promise<Handle
             feeVnd = calculateFeeVnd(snapshot, durationMinutes);
         }
 
-        // 5. Update Session & Complete in DB
+        // 5. Confirm barrier before committing exit, so a rejected open never frees the space.
+        await openBarrier(dbClient, input.deviceId, gateId, "EXIT", activeSession.id);
+
+        // 6. Update Session & Complete in DB
         await dbClient.transaction(async (tx) => {
             const [camera] = await tx
                 .select({ id: cameras.id })
@@ -560,9 +662,11 @@ export async function handleRfidScan(input: HandleRfidScanInput): Promise<Handle
                     gateId,
                     plateNumber: rawPlate,
                     confidence: String(capture.confidence ?? 0),
-                    boundingBox: normalizeDetectorBox(capture),
+                    boundingBox: displayBox,
+                    snapshotUrl,
                     capturedAt: new Date(capture.timestamp),
                 })
+                .onConflictDoUpdate({ target: plateDetections.externalEventId, set: { plateNumber: rawPlate } })
                 .returning({ id: plateDetections.id });
 
             await tx
@@ -578,6 +682,12 @@ export async function handleRfidScan(input: HandleRfidScanInput): Promise<Handle
                 })
                 .where(eq(parkingSessions.id, activeSession.id));
 
+            if (feeVnd > 0) {
+                await tx.insert(payments).values({
+                    sessionId: activeSession.id, amountVnd: feeVnd, status: "PENDING", method: "CASH",
+                    idempotencyKey: `exit:${activeSession.id}`,
+                }).onConflictDoNothing();
+            }
             if (activeSession.spaceId) {
                 await tx
                     .update(parkingSpaces)
@@ -595,17 +705,24 @@ export async function handleRfidScan(input: HandleRfidScanInput): Promise<Handle
             });
         });
 
-        // 6. ESP32 Output
+        // 7. ESP32 Output
         if (member) {
-            await sendLcdMessage(dbClient, input.deviceId, gateId, "XE THANH VIEN", "HEN GAP LAI");
+            await sendLcdMessage(dbClient, input.deviceId, gateId, "XE THANH VIEN", "HEN GAP LAI", direction);
         } else {
-            await sendLcdMessage(dbClient, input.deviceId, gateId, "SO TIEN:", `${feeVnd.toLocaleString("vi-VN")} VND`);
+            await sendLcdMessage(dbClient, input.deviceId, gateId, `${feeVnd.toLocaleString("vi-VN")} VND`, "THUONG LO BINH AN", direction);
         }
-        await openBarrier(dbClient, input.deviceId, gateId, "EXIT", activeSession.id);
 
         const successMessage = member
             ? `Thành viên - Đã ra khỏi bãi (Miễn phí) - ${durationMinutes} phút`
             : `Khách vãng lai - Đã ra khỏi bãi - Phí: ${feeVnd.toLocaleString("vi-VN")} VND (${durationMinutes} phút)`;
+
+        const [entryEvidenceRow] = activeSession.entryDetectionId
+            ? await dbClient
+                  .select({ snapshotUrl: plateDetections.snapshotUrl, boundingBox: plateDetections.boundingBox })
+                  .from(plateDetections)
+                  .where(eq(plateDetections.id, activeSession.entryDetectionId))
+                  .limit(1)
+            : [];
 
         publishRfidProcess({
             gateId,
@@ -619,6 +736,10 @@ export async function handleRfidScan(input: HandleRfidScanInput): Promise<Handle
             accepted: true,
             message: successMessage,
             occurredAt: new Date().toISOString(),
+            snapshotUrl,
+            boundingBox: displayBox,
+            entrySnapshotUrl: entryEvidenceRow?.snapshotUrl ?? null,
+            entryBoundingBox: entryEvidenceRow?.boundingBox ?? null,
         });
 
         return {

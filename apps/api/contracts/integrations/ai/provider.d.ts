@@ -144,4 +144,12 @@ export declare class DetectorDetectionProvider implements PlateDetectionProvider
 export declare const detectionProvider: MockDetectionProvider | DetectorDetectionProvider;
 export declare function captureAndRecognize(camera: "entry" | "exit"): Promise<FreshRecognition>;
 export declare function getLatestRealtimeDetection(camera: "entry" | "exit"): DetectorWireEvent | undefined;
-export declare function resolvePlateDetection(camera: "entry" | "exit"): Promise<DetectorWireEvent>;
+export type ResolvedPlateEvidence = {
+    detection: DetectorWireEvent;
+    snapshot: {
+        mimeType: "image/jpeg";
+        base64: string;
+    } | null;
+    snapshotIsCrop: boolean;
+};
+export declare function resolvePlateDetection(camera: "entry" | "exit"): Promise<ResolvedPlateEvidence>;

@@ -10,6 +10,10 @@ export type RfidProcessStatus = {
     accepted: boolean;
     message: string;
     occurredAt: string;
+    snapshotUrl?: string | null;
+    boundingBox?: unknown;
+    entrySnapshotUrl?: string | null;
+    entryBoundingBox?: unknown;
 };
 export declare function subscribeRfidProcess(listener: (event: RfidProcessStatus) => void): () => void;
 export declare function publishRfidProcess(event: RfidProcessStatus): void;

@@ -6,13 +6,13 @@
  *
  * 1. SƠ ĐỒ ĐẤU NỐI CHÂN (PINOUT CHUẨN THEO BẢNG THIẾT KẾ):
  * ----------------------------------------------------------------------------
- * [A] MÀN HÌNH LCD 2004 #1 (CỔNG VÀO - I2C 0x27):
+ * [A] MÀN HÌNH LCD 1602 #1 (CỔNG VÀO - I2C 0x27):
  *     - GND  ---> GND chung
  *     - VCC  ---> 5V (Chân VIN trên ESP32 hoặc nguồn 5V ngoài)
  *     - SDA  ---> GPIO 21
  *     - SCL  ---> GPIO 22
  *
- * [B] MÀN HÌNH LCD 2004 #2 (CỔNG RA - I2C 0x26):
+ * [B] MÀN HÌNH LCD 1602 #2 (CỔNG RA - I2C 0x26):
  *     - GND  ---> GND chung
  *     - VCC  ---> 5V
  *     - SDA  ---> GPIO 21 (Mắc song song chung đường SDA với LCD #1)
@@ -37,7 +37,7 @@
  *     - SCK      ---> GPIO 18
  *     - MOSI     ---> GPIO 23
  *     - MISO     ---> GPIO 19
- *     - RST      ---> GPIO 27
+ *     - RST      ---> GPIO 4
  *     - GND      ---> GND chung
  *     - 3.3V     ---> Chân 3V3 trên ESP32 (TUYỆT ĐỐI KHÔNG CẤP 5V CHO RC522!)
  *
@@ -95,16 +95,34 @@ struct Result
 };
 Result results[CACHE_SIZE];
 Preferences preferences;
-LiquidCrystal_I2C lcdEntry(0x27, 20, 4), lcdExit(0x26, 20, 4);
-MFRC522 rfid(5, 27);
+LiquidCrystal_I2C lcdEntry(0x27, 16, 2), lcdExit(0x26, 16, 2);
+MFRC522 rfid(5, 4);
 esp_mqtt_client_handle_t mqtt = nullptr;
 QueueHandle_t commands;
 EventGroupHandle_t connection;
+bool mqttStarted = false;
+struct Display
+{
+  LiquidCrystal_I2C *lcd;
+  String idleLine1, idleLine2;
+  bool ready = false, dirty = true;
+  uint32_t started = 0, duration = 0;
+  void markReady()
+  {
+    ready = true;
+    if (!idleLine1.length())
+    {
+      idleLine1 = "PBL4 PARKING";
+      idleLine2 = "MOI QUET THE";
+    }
+  }
+};
+Display displays[] = {{&lcdEntry}, {&lcdExit}};
 constexpr EventBits_t CONNECTED = BIT0, ANNOUNCE = BIT1;
 char deviceId[37];
 String baseTopic;
 bool stateDirty = true;
-uint32_t displayStarted = 0, displayDuration = 0, beepSince = 0;
+uint32_t beepSince = 0;
 unsigned beepRemaining = 0, beepDuration = 0;
 bool beepOn = false;
 int beepCommand = -1;
@@ -185,15 +203,108 @@ String lcdText(const char *text)
 void printLine(LiquidCrystal_I2C &lcd, int row, const char *text)
 {
   String line = lcdText(text);
-  while (line.length() < 20)
+  while (line.length() < 16)
     line += ' ';
   lcd.setCursor(0, row);
   lcd.print(line);
 }
+const char *connectionMessage(bool wifiConnected, bool mqttConnected, bool started, bool waiting, bool ready = false)
+{
+  if (!wifiConnected)
+    return "CHUA KET NOI";
+  if (!started)
+    return "LOI KHOI TAO MQTT";
+  if (!mqttConnected)
+    return "MQTT: DANG NOI";
+  if (ready)
+    return "MOI QUET THE";
+  return waiting ? "DANG DOI SERVER" : "MQTT: DA KET NOI";
+}
+int displayTarget(const cJSON *payload)
+{
+  const cJSON *value = cJSON_GetObjectItemCaseSensitive(payload, "barrier");
+  if (!value)
+    return 2; // Omitted target preserves commands intended for both LCDs.
+  const char *gate = stringValue(payload, "barrier");
+  return !gate ? -1 : !strcmp(gate, "ENTRY") ? 0 : !strcmp(gate, "EXIT") ? 1 : -1;
+}
+void updateDisplay(Display &display, const char *line1, const char *line2, bool idle, unsigned duration)
+{
+  if (idle)
+  {
+    display.idleLine1 = lcdText(line1);
+    display.idleLine2 = lcdText(line2);
+    display.markReady();
+    display.dirty = true;
+  }
+  else
+  {
+    printLine(*display.lcd, 0, line1);
+    printLine(*display.lcd, 1, line2);
+    display.started = millis();
+    display.duration = duration;
+    // Any server display command (welcome or message) proves the server is ready,
+    // so the LCD must not fall back to "DANG DOI SERVER" when this message expires.
+    display.markReady();
+  }
+}
+void resetDisplays()
+{
+  for (Display &display : displays)
+  {
+    display.ready = false;
+    display.duration = 0;
+    display.dirty = true;
+  }
+}
+void pollConnectionDisplay()
+{
+  static bool wasConnected = false;
+  static uint32_t connectedSince = 0;
+  static const char *lastMessage = nullptr;
+  bool wifiConnected = WiFi.status() == WL_CONNECTED;
+  bool mqttConnected = wifiConnected && connection && (xEventGroupGetBits(connection) & CONNECTED);
+  if (mqttConnected && !wasConnected)
+    connectedSince = millis();
+  if (!mqttConnected && wasConnected)
+    resetDisplays();
+  wasConnected = mqttConnected;
+  const char *message = connectionMessage(wifiConnected, mqttConnected, mqttStarted,
+                                          mqttConnected && uint32_t(millis() - connectedSince) >= 1500);
+  bool changed = !lastMessage || strcmp(lastMessage, message);
+  lastMessage = message;
+  for (Display &display : displays)
+  {
+    if (display.duration && uint32_t(millis() - display.started) >= display.duration)
+    {
+      display.duration = 0;
+      display.dirty = true;
+    }
+    if (mqttConnected && display.duration)
+      continue;
+    if (!display.dirty && (!changed || (mqttConnected && display.ready)))
+      continue;
+    if (mqttConnected && display.ready)
+    {
+      printLine(*display.lcd, 0, display.idleLine1.c_str());
+      printLine(*display.lcd, 1, display.idleLine2.c_str());
+    }
+    else
+    {
+      printLine(*display.lcd, 0, wifiConnected ? "WIFI: DA KET NOI" : "WIFI: DANG NOI");
+      printLine(*display.lcd, 1, message);
+    }
+    display.dirty = false;
+  }
+}
 bool active(int pin) { return pin >= 0 && digitalRead(pin) == LOW; }
 bool safetyConfigured(const Barrier &b)
 {
+#if BARRIER_BENCH_TEST
+  return b.servoPin >= 0;
+#else
   return b.openPin >= 0 && b.closedPin >= 0 && b.obstaclePin >= 0 && EMERGENCY_STOP_PIN >= 0;
+#endif
 }
 bool publish(const char *suffix, const char *payload, bool retained = false)
 {
@@ -335,6 +446,23 @@ void pollBarriers()
 {
   for (Barrier &b : barriers)
   {
+#if BARRIER_BENCH_TEST
+    // Không có công tắc hành trình: kết thúc quét servo theo thời gian, bỏ qua FAULT/timeout.
+    if (b.moving && uint32_t(millis() - b.started) >= BARRIER_BENCH_SWEEP_MS)
+    {
+      b.servo.detach();
+      b.moving = false;
+      barrierStatus(b, b.targetOpen ? "OPEN" : "CLOSED");
+      finish(b.command, "COMPLETED", b.status);
+      b.command = -1;
+    }
+    else if (!b.moving && strcmp(b.status, "FAULT") && strcmp(b.status, "MOVING"))
+    {
+      // Giữ trạng thái OPEN/CLOSED cuối cùng thay vì báo UNKNOWN.
+      if (strcmp(b.status, "OPEN") && strcmp(b.status, "CLOSED"))
+        barrierStatus(b, "CLOSED");
+    }
+#else
     bool opened = active(b.openPin), closed = active(b.closedPin);
     bool fault = active(EMERGENCY_STOP_PIN) || (opened && closed) || active(b.obstaclePin) || (b.moving && uint32_t(millis() - b.started) >= MOVEMENT_TIMEOUT_MS);
     if (fault)
@@ -360,6 +488,7 @@ void pollBarriers()
       barrierStatus(b, opened ? "OPEN" : closed ? "CLOSED"
                                                 : "UNKNOWN");
     }
+#endif
   }
 }
 bool numberOption(cJSON *payload, const char *key, unsigned fallback, unsigned maximum, unsigned &out)
@@ -500,9 +629,12 @@ void handleCommand(const char *text)
   {
     const char *line1 = stringValue(payload, "line1"), *line2 = stringValue(payload, "line2");
     unsigned duration;
-    if (!line1 || !line2 || !numberOption(payload, "durationMs", 5000, 60000, duration))
+    int target = displayTarget(payload);
+    const cJSON *idleOption = cJSON_GetObjectItemCaseSensitive(payload, "idle");
+    bool idle = cJSON_IsTrue(idleOption);
+    if (!line1 || !line2 || target < 0 || (idleOption && !cJSON_IsBool(idleOption)) || !numberOption(payload, "durationMs", 5000, 60000, duration))
     {
-      reject("Invalid display payload (duration 1..60000)");
+      reject("Invalid display payload (barrier, idle, duration 1..60000)");
       return;
     }
     strlcpy(r.status, "ACCEPTED", sizeof(r.status));
@@ -512,13 +644,12 @@ void handleCommand(const char *text)
       cJSON_Delete(json);
       return;
     }
-    for (LiquidCrystal_I2C *lcd : {&lcdEntry, &lcdExit})
+    for (int i = 0; i < 2; ++i)
     {
-      printLine(*lcd, 0, line1);
-      printLine(*lcd, 1, line2);
+      if (target != 2 && target != i)
+        continue;
+      updateDisplay(displays[i], line1, line2, idle, duration);
     }
-    displayStarted = millis();
-    displayDuration = duration;
     finish(index, "COMPLETED", "LCD updated");
   }
   else if (!strcmp(type, "buzzer.beep"))
@@ -544,6 +675,11 @@ void handleCommand(const char *text)
     digitalWrite(BUZZER_PIN, HIGH);
     finish(index, "ACCEPTED", "Buzzer started");
     // Completion is recorded by the non-blocking buzzer poll.
+  }
+  else if (!strcmp(type, "ping"))
+  {
+    // Liveness probe: answer immediately so the server can confirm this device is reachable.
+    finish(index, "COMPLETED", "pong");
   }
   else
   {
@@ -659,6 +795,33 @@ void selfCheck()
   assert(!parseExpiry("2026-10-22T15:30:10.abcZ"));
   assert(lcdText("12345678901234567") == "1234567890123456");
   assert(lcdText("\xc3\xa9\xe4\xb8\xad") == "??");
+  assert(!strcmp(connectionMessage(false, false, true, true), "CHUA KET NOI"));
+  assert(!strcmp(connectionMessage(true, false, false, false), "LOI KHOI TAO MQTT"));
+  assert(!strcmp(connectionMessage(true, false, true, true), "MQTT: DANG NOI"));
+  assert(!strcmp(connectionMessage(true, true, true, false), "MQTT: DA KET NOI"));
+  assert(!strcmp(connectionMessage(true, true, true, true), "DANG DOI SERVER"));
+  assert(!strcmp(connectionMessage(true, true, true, true, true), "MOI QUET THE"));
+  assert(!strcmp(connectionMessage(true, false, true, true, true), "MQTT: DANG NOI"));
+  cJSON *payload = cJSON_CreateObject();
+  assert(displayTarget(payload) == 2);
+  cJSON_AddStringToObject(payload, "barrier", "ENTRY");
+  assert(displayTarget(payload) == 0);
+  cJSON_ReplaceItemInObjectCaseSensitive(payload, "barrier", cJSON_CreateString("EXIT"));
+  assert(displayTarget(payload) == 1);
+  cJSON_ReplaceItemInObjectCaseSensitive(payload, "barrier", cJSON_CreateString("INVALID"));
+  assert(displayTarget(payload) == -1);
+  cJSON_ReplaceItemInObjectCaseSensitive(payload, "barrier", cJSON_CreateNull());
+  assert(displayTarget(payload) == -1);
+  cJSON_Delete(payload);
+  Display testDisplay = {nullptr};
+  testDisplay.duration = 5000;
+  updateDisplay(testDisplay, "LOI VAO", "CON 4 SLOT", true, 5000);
+  assert(testDisplay.ready && testDisplay.dirty && testDisplay.duration == 5000);
+  assert(testDisplay.idleLine1 == "LOI VAO" && testDisplay.idleLine2 == "CON 4 SLOT");
+  displays[0].ready = displays[1].ready = true;
+  displays[0].duration = displays[1].duration = 5000;
+  resetDisplays();
+  assert(!displays[0].ready && !displays[1].ready && !displays[0].duration && !displays[1].duration);
 }
 void setup()
 {
@@ -675,7 +838,7 @@ void setup()
     if (!GPIO_IS_VALID_GPIO(pin) || (output && !GPIO_IS_VALID_OUTPUT_GPIO(pin)) || pin < 0 || pin >= 40 || (pin >= 6 && pin <= 11) || used[pin]++)
       validPins = false;
   };
-  for (int pin : {5, 18, 19, 21, 22, 23, 27})
+  for (int pin : {4, 5, 18, 19, 21, 22, 23})
     reserve(pin);
   for (const Barrier &b : barriers)
   {
@@ -712,6 +875,20 @@ void setup()
       if (pin >= 0)
         pinMode(pin, INPUT);
   }
+#if BARRIER_BENCH_TEST
+  // Reset every servo to CLOSED on startup so a reboot never leaves the barrier open.
+  for (Barrier &b : barriers)
+  {
+    if (b.servoPin < 0)
+      continue;
+    b.servo.attach(b.servoPin, 500, 2400);
+    b.servo.write(0);
+    delay(BARRIER_BENCH_SWEEP_MS);
+    b.servo.detach();
+    b.status = "CLOSED";
+    Serial.printf("Barrier %s reset to CLOSED\n", b.type);
+  }
+#endif
   if (EMERGENCY_STOP_PIN >= 0)
     pinMode(EMERGENCY_STOP_PIN, INPUT);
   if (BUZZER_PIN >= 0)
@@ -731,8 +908,8 @@ void setup()
   {
     lcd->init();
     lcd->backlight();
-    printLine(*lcd, 0, "PBL4 PARKING");
-    printLine(*lcd, 1, "READY");
+    printLine(*lcd, 0, "WIFI: DANG NOI");
+    printLine(*lcd, 1, "CHUA KET NOI");
   }
   SPI.begin(18, 19, 23, 5);
   rfid.PCD_Init();
@@ -814,7 +991,8 @@ void setup()
   WiFi.setAutoReconnect(true);
   WiFi.begin(WIFI_SSID, WIFI_PASSWORD);
   configTime(0, 0, "pool.ntp.org", "time.nist.gov");
-  if (!mqtt || esp_mqtt_client_register_event(mqtt, MQTT_EVENT_ANY, mqttEvent, nullptr) != ESP_OK || esp_mqtt_client_start(mqtt) != ESP_OK)
+  mqttStarted = mqtt && esp_mqtt_client_register_event(mqtt, MQTT_EVENT_ANY, mqttEvent, nullptr) == ESP_OK && esp_mqtt_client_start(mqtt) == ESP_OK;
+  if (!mqttStarted)
     Serial.println("MQTT initialization failed");
 }
 void loop()
@@ -824,6 +1002,7 @@ void loop()
   if (connection && (xEventGroupGetBits(connection) & ANNOUNCE))
   {
     xEventGroupClearBits(connection, ANNOUNCE);
+    resetDisplays();
     if (!publish("availability", "online", true))
       xEventGroupSetBits(connection, ANNOUNCE);
     registration();
@@ -836,15 +1015,7 @@ void loop()
   if (commands && xQueueReceive(commands, command, 0) == pdTRUE)
     handleCommand(command);
   pollInputs();
-  if (displayDuration && uint32_t(millis() - displayStarted) >= displayDuration)
-  {
-    displayDuration = 0;
-    for (LiquidCrystal_I2C *lcd : {&lcdEntry, &lcdExit})
-    {
-      printLine(*lcd, 0, "PBL4 PARKING");
-      printLine(*lcd, 1, "READY");
-    }
-  }
+  pollConnectionDisplay();
   if (beepRemaining && uint32_t(millis() - beepSince) >= beepDuration)
   {
     beepSince = millis();

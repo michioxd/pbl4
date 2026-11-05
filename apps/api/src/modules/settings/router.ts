@@ -18,6 +18,8 @@ export const settingsRouter = router({
                 value: z.object({
                     siteName: z.string().trim().min(1).max(128),
                     contactPhone: z.string().max(20).optional(),
+                    entryBarrierAutoCloseSeconds: z.number().int().min(0).max(600).optional(),
+                    exitBarrierAutoCloseSeconds: z.number().int().min(0).max(600).optional(),
                 }),
             }),
         )

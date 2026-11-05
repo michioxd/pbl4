@@ -5,19 +5,19 @@
 #include "config.local.h"
 #endif
 #ifndef WIFI_SSID
-#define WIFI_SSID ""
+#define WIFI_SSID "nekodium"
 #endif
 #ifndef WIFI_PASSWORD
-#define WIFI_PASSWORD ""
+#define WIFI_PASSWORD "8877665544332211"
 #endif
 #ifndef MQTT_URL
-#define MQTT_URL "mqtt://192.168.1.100:1883"
+#define MQTT_URL "mqtt://192.168.2.104:1883"
 #endif
 #ifndef MQTT_USERNAME
-#define MQTT_USERNAME ""
+#define MQTT_USERNAME "mqttuser"
 #endif
 #ifndef MQTT_PASSWORD
-#define MQTT_PASSWORD ""
+#define MQTT_PASSWORD "1234"
 #endif
 #ifndef MQTT_TOPIC_PREFIX
 #define MQTT_TOPIC_PREFIX "pbl4"
@@ -60,4 +60,15 @@
 #endif
 #ifndef MOVEMENT_TIMEOUT_MS
 #define MOVEMENT_TIMEOUT_MS 5000
+#endif
+// ---------------------------------------------------------------------------
+// BENCH-TEST MODE (CHỈ DÙNG KHI TEST SERVO TRÊN BÀN, KHÔNG CÓ CẢM BIẾN AN TOÀN)
+// Bật 1 để bỏ qua yêu cầu công tắc hành trình / cảm biến chướng ngại / E-stop:
+// barrier sẽ quét servo theo thời gian rồi tự báo OPEN/CLOSED.
+// KHÔNG ĐƯỢC BẬT KHI LẮP VÀO BARRIER THẬT NGOÀI HIỆN TRƯỜNG.
+#ifndef BARRIER_BENCH_TEST
+#define BARRIER_BENCH_TEST 1
+#endif
+#ifndef BARRIER_BENCH_SWEEP_MS
+#define BARRIER_BENCH_SWEEP_MS 1200
 #endif

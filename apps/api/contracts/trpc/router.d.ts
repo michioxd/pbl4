@@ -616,6 +616,14 @@ export declare const appRouter: import("@trpc/server").TRPCBuiltRouter<{
         };
         transformer: false;
     }, import("@trpc/server").TRPCDecorateCreateRouterOptions<{
+        workflow: import("@trpc/server").TRPCQueryProcedure<{
+            input: {
+                gateId: string;
+                direction: "ENTRY" | "EXIT";
+            };
+            output: import("../modules/sessions/gate-workflow.ts").GateWorkflow;
+            meta: object;
+        }>;
         rfidStatus: import("@trpc/server").TRPCSubscriptionProcedure<{
             input: {
                 gateId: string;
@@ -858,7 +866,7 @@ export declare const appRouter: import("@trpc/server").TRPCBuiltRouter<{
         command: import("@trpc/server").TRPCMutationProcedure<{
             input: {
                 deviceId: string;
-                command: "display.show_message" | "rfid.read" | "vehicle.presence" | "barrier.open" | "barrier.close" | "barrier.status" | "buzzer.beep";
+                command: "display.show_message" | "rfid.read" | "vehicle.presence" | "barrier.open" | "barrier.close" | "barrier.status" | "buzzer.beep" | "ping";
                 payload?: Record<string, unknown> | undefined;
             };
             output: {
@@ -952,6 +960,8 @@ export declare const appRouter: import("@trpc/server").TRPCBuiltRouter<{
                 value: {
                     siteName: string;
                     contactPhone?: string | undefined;
+                    entryBarrierAutoCloseSeconds?: number | undefined;
+                    exitBarrierAutoCloseSeconds?: number | undefined;
                 };
             };
             output: {

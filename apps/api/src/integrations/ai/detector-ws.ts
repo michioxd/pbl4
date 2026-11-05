@@ -18,6 +18,7 @@ export const detectorWireSchema = z
             .strict(),
         frame: z.object({ width: z.number().int().positive(), height: z.number().int().positive() }).strict(),
         confidence: z.number().min(0).max(1).optional(),
+        crop: z.string().min(1).max(512_000).optional(),
         timestamp: z.string().datetime({ offset: false }),
     })
     .strict()

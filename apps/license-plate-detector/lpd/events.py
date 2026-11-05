@@ -16,7 +16,7 @@ def valid_plate(value):
     return value
 
 
-def event(camera, plate, box, size, timestamp, confidence=None):
+def event(camera, plate, box, size, timestamp, confidence=None, crop=None):
     width, height = size
     x1, y1, x2, y2 = box
     if camera not in ("entry", "exit") or valid_plate(plate) is None:
@@ -37,6 +37,8 @@ def event(camera, plate, box, size, timestamp, confidence=None):
         if not 0 <= confidence <= 1:
             raise ValueError("Invalid detection confidence")
         result["confidence"] = confidence
+    if crop:
+        result["crop"] = crop
     return result
 
 
