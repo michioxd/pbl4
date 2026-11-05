@@ -493,7 +493,7 @@ async function processRfidScan(input: HandleRfidScanInput): Promise<HandleRfidSc
             dbClient,
             input.deviceId,
             gateId,
-            input.visitorButton ? "KHACH VAO" : "QUET THANH CONG",
+            rawPlate,
             "MOI XE VAO",
             direction,
         );
