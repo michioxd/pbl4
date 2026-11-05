@@ -66,6 +66,20 @@
 constexpr const char *FIRMWARE_VERSION = "3.0.0";
 constexpr size_t MAX_COMMAND_BYTES = 2048;
 constexpr size_t CACHE_SIZE = 32;
+constexpr int STATUS_LED_PIN = 2;
+TaskHandle_t statusLed = nullptr;
+void statusLedTask(void *)
+{
+  bool ready = false, on = false;
+  for (;;)
+  {
+    uint32_t notification = 0;
+    if (xTaskNotifyWait(0, UINT32_MAX, &notification, pdMS_TO_TICKS(250)) == pdTRUE)
+      ready = notification == 1;
+    on = ready || !on;
+    digitalWrite(STATUS_LED_PIN, on ? HIGH : LOW);
+  }
+}
 struct Slot
 {
   const char *id;
@@ -84,8 +98,13 @@ struct VisitorButton
   uint32_t since = 0;
   bool update(bool value, uint32_t now)
   {
-    if (value != candidate) { candidate = value; since = now; }
-    if (value == pressed || uint32_t(now - since) < 50) return false;
+    if (value != candidate)
+    {
+      candidate = value;
+      since = now;
+    }
+    if (value == pressed || uint32_t(now - since) < 50)
+      return false;
     pressed = value;
     return pressed;
   }
@@ -126,14 +145,10 @@ struct Display
   void markReady()
   {
     ready = true;
-    if (!idleLine1.length())
-    {
-      idleLine1 = "PBL4 PARKING";
-      idleLine2 = "MOI QUET THE";
-    }
   }
 };
-Display displays[] = {{&lcdEntry}, {&lcdExit}};
+Display displays[] = {{&lcdEntry, "LOI VAO", "MOI QUET THE"},
+                      {&lcdExit, "LOI RA", "HEN GAP LAI"}};
 constexpr EventBits_t CONNECTED = BIT0, ANNOUNCE = BIT1;
 char deviceId[37];
 String baseTopic;
@@ -227,14 +242,14 @@ void printLine(LiquidCrystal_I2C &lcd, int row, const char *text)
 const char *connectionMessage(bool wifiConnected, bool mqttConnected, bool started, bool waiting, bool ready = false)
 {
   if (!wifiConnected)
-    return "CHUA KET NOI";
+    return "WAITING WIFI";
   if (!started)
     return "LOI KHOI TAO MQTT";
   if (!mqttConnected)
-    return "MQTT: DANG NOI";
+    return "MQTT: CONNECTING";
   if (ready)
     return "MOI QUET THE";
-  return waiting ? "DANG DOI SERVER" : "MQTT: DA KET NOI";
+  return waiting ? "DANG DOI SERVER" : "MQTT: OK";
 }
 int displayTarget(const cJSON *payload)
 {
@@ -242,7 +257,9 @@ int displayTarget(const cJSON *payload)
   if (!value)
     return 2; // Omitted target preserves commands intended for both LCDs.
   const char *gate = stringValue(payload, "barrier");
-  return !gate ? -1 : !strcmp(gate, "ENTRY") ? 0 : !strcmp(gate, "EXIT") ? 1 : -1;
+  return !gate ? -1 : !strcmp(gate, "ENTRY") ? 0
+                  : !strcmp(gate, "EXIT")    ? 1
+                                             : -1;
 }
 void updateDisplay(Display &display, const char *line1, const char *line2, bool idle, unsigned duration)
 {
@@ -289,6 +306,13 @@ void pollConnectionDisplay()
                                           mqttConnected && uint32_t(millis() - connectedSince) >= 1500);
   bool changed = !lastMessage || strcmp(lastMessage, message);
   lastMessage = message;
+  static bool ledReady = false;
+  const bool ready = mqttConnected && displays[0].ready && displays[1].ready;
+  if (ready != ledReady && statusLed)
+  {
+    xTaskNotify(statusLed, ready ? 1 : 2, eSetValueWithOverwrite);
+    ledReady = ready;
+  }
   for (Display &display : displays)
   {
     if (display.duration && uint32_t(millis() - display.started) >= display.duration)
@@ -307,7 +331,7 @@ void pollConnectionDisplay()
     }
     else
     {
-      printLine(*display.lcd, 0, wifiConnected ? "WIFI: DA KET NOI" : "WIFI: DANG NOI");
+      printLine(*display.lcd, 0, wifiConnected ? "WIFI: OK" : "WIFI: CONNECTING");
       printLine(*display.lcd, 1, message);
     }
     display.dirty = false;
@@ -660,6 +684,12 @@ void handleCommand(const char *text)
       cJSON_Delete(json);
       return;
     }
+    // A valid server reply readies both LCDs, even on a single-gate device.
+    for (Display &display : displays)
+    {
+      display.markReady();
+      display.dirty = true;
+    }
     for (int i = 0; i < 2; ++i)
     {
       if (target != 2 && target != i)
@@ -835,13 +865,13 @@ void selfCheck()
   assert(!parseExpiry("2026-10-22T15:30:10.abcZ"));
   assert(lcdText("12345678901234567") == "1234567890123456");
   assert(lcdText("\xc3\xa9\xe4\xb8\xad") == "??");
-  assert(!strcmp(connectionMessage(false, false, true, true), "CHUA KET NOI"));
+  assert(!strcmp(connectionMessage(false, false, true, true), "WAITING WIFI"));
   assert(!strcmp(connectionMessage(true, false, false, false), "LOI KHOI TAO MQTT"));
-  assert(!strcmp(connectionMessage(true, false, true, true), "MQTT: DANG NOI"));
-  assert(!strcmp(connectionMessage(true, true, true, false), "MQTT: DA KET NOI"));
+  assert(!strcmp(connectionMessage(true, false, true, true), "MQTT: CONNECTING"));
+  assert(!strcmp(connectionMessage(true, true, true, false), "MQTT: OK"));
   assert(!strcmp(connectionMessage(true, true, true, true), "DANG DOI SERVER"));
   assert(!strcmp(connectionMessage(true, true, true, true, true), "MOI QUET THE"));
-  assert(!strcmp(connectionMessage(true, false, true, true, true), "MQTT: DANG NOI"));
+  assert(!strcmp(connectionMessage(true, false, true, true, true), "MQTT: CONNECTING"));
   cJSON *payload = cJSON_CreateObject();
   assert(displayTarget(payload) == 2);
   cJSON_AddStringToObject(payload, "barrier", "ENTRY");
@@ -858,7 +888,11 @@ void selfCheck()
   updateDisplay(testDisplay, "LOI VAO", "CON 4 SLOT", true, 5000);
   assert(testDisplay.ready && testDisplay.dirty && testDisplay.duration == 5000);
   assert(testDisplay.idleLine1 == "LOI VAO" && testDisplay.idleLine2 == "CON 4 SLOT");
-  displays[0].ready = displays[1].ready = true;
+  assert(displays[0].idleLine1 == "LOI VAO" && displays[1].idleLine1 == "LOI RA");
+  for (Display &display : displays)
+    display.markReady();
+  assert(displays[0].ready && displays[1].ready);
+  assert(displays[0].idleLine1 == "LOI VAO" && displays[1].idleLine1 == "LOI RA");
   displays[0].duration = displays[1].duration = 5000;
   resetDisplays();
   assert(!displays[0].ready && !displays[1].ready && !displays[0].duration && !displays[1].duration);
@@ -866,6 +900,10 @@ void selfCheck()
 void setup()
 {
   Serial.begin(115200);
+  pinMode(STATUS_LED_PIN, OUTPUT);
+  digitalWrite(STATUS_LED_PIN, HIGH);
+  if (xTaskCreate(statusLedTask, "status-led", 2048, nullptr, 1, &statusLed) != pdPASS)
+    Serial.println("Cannot start status LED task");
   setenv("TZ", "UTC0", 1);
   tzset();
   selfCheck();
@@ -878,6 +916,7 @@ void setup()
     if (!GPIO_IS_VALID_GPIO(pin) || (output && !GPIO_IS_VALID_OUTPUT_GPIO(pin)) || pin < 0 || pin >= 40 || (pin >= 6 && pin <= 11) || used[pin]++)
       validPins = false;
   };
+  reserve(STATUS_LED_PIN, true);
   for (int pin : {4, 5, 18, 19, 21, 22, 23})
     reserve(pin);
   for (const Barrier &b : barriers)
@@ -957,8 +996,8 @@ void setup()
   {
     lcd->init();
     lcd->backlight();
-    printLine(*lcd, 0, "WIFI: DANG NOI");
-    printLine(*lcd, 1, "CHUA KET NOI");
+    printLine(*lcd, 0, "WIFI: CONNECTING");
+    printLine(*lcd, 1, "WAITING WIFI");
   }
   SPI.begin(18, 19, 23, 5);
   rfid.PCD_Init();

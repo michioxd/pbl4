@@ -26,7 +26,7 @@ assert.equal(commands.length, 1, "concurrent heartbeats must not duplicate the w
 assert.deepEqual(commands[0], {
     deviceId,
     capability: "display.show_message",
-    payload: { line1: "PBL4 PARKING", line2: "MOI QUET THE", durationMs: 5000 },
+    payload: { line1: "SAN SANG", line2: "MOI QUET THE", durationMs: 5000 },
     timeoutMs: 5000,
 });
 await gateway.welcomeDevice(deviceId);

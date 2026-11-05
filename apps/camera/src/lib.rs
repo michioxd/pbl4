@@ -100,9 +100,10 @@ fn start_camera_producers(relay: &std::sync::Arc<relay::Relay>) {
                     command.args(["-f", "dshow", "-i"]);
                     command.arg(format!("video={device}"));
                 } else {
+                    // Bound probing so a complete JPEG does not wait for another capture.
                     command.args([
                         "-rw_timeout", "5000000", "-f", "mpjpeg",
-                        "-analyzeduration", "1000000", "-probesize", "1048576", "-fpsprobesize", "0", "-i",
+                        "-analyzeduration", "0", "-probesize", "32", "-fpsprobesize", "0", "-i",
                     ]);
                     command.arg(&relay.config.cameras[&id].source_url);
                 }
@@ -247,6 +248,47 @@ mod fallback_tests {
         assert!(output.status.success());
         assert_eq!(output.stdout, source.stdout);
         assert_eq!(output.stdout.windows(2).filter(|b| *b == [0xff, 0xd8]).count(), 3);
+    }
+
+    #[tokio::test]
+    #[ignore = "requires FFmpeg on PATH"]
+    async fn esp32_first_frame_does_not_wait_for_next_capture() {
+        use tokio::io::{AsyncReadExt, AsyncWriteExt};
+        let jpeg = tokio::process::Command::new("ffmpeg")
+            .args(["-hide_banner", "-loglevel", "error", "-f", "lavfi", "-i",
+                "color=size=320x240", "-frames:v", "1", "-c:v", "mjpeg", "-f", "mjpeg", "pipe:1"])
+            .output().await.unwrap();
+        assert!(jpeg.status.success());
+        let expected = jpeg.stdout;
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let address = listener.local_addr().unwrap();
+        let frame = expected.clone();
+        let (release, held) = tokio::sync::oneshot::channel::<()>();
+        let source = tokio::spawn(async move {
+            let (mut socket, _) = listener.accept().await.unwrap();
+            let mut request = Vec::new();
+            while !request.ends_with(b"\r\n\r\n") { request.push(socket.read_u8().await.unwrap()); }
+            socket.write_all(b"HTTP/1.1 200 OK\r\nContent-Type: multipart/x-mixed-replace; boundary=frame\r\n\r\n").await.unwrap();
+            socket.write_all(format!("--frame\r\nContent-Type: image/jpeg\r\nContent-Length: {}\r\n\r\n", frame.len()).as_bytes()).await.unwrap();
+            socket.write_all(&frame).await.unwrap();
+            socket.write_all(b"\r\n").await.unwrap();
+            // Keep the stream open without another frame or boundary.
+            let _ = held.await;
+        });
+        let mut child = tokio::process::Command::new("ffmpeg")
+            .args(["-hide_banner", "-loglevel", "error", "-rw_timeout", "5000000", "-f", "mpjpeg",
+                "-analyzeduration", "0", "-probesize", "32", "-fpsprobesize", "0", "-i"])
+            .arg(format!("http://{address}/stream"))
+            .args(["-an", "-c:v", "copy", "-map", "0:v:0", "-flush_packets", "1", "-f", "data", "pipe:1"])
+            .stdout(std::process::Stdio::piped()).kill_on_drop(true).spawn().unwrap();
+        let mut received = vec![0; expected.len()];
+        let result = tokio::time::timeout(std::time::Duration::from_secs(2),
+            child.stdout.as_mut().unwrap().read_exact(&mut received)).await;
+        child.kill().await.unwrap();
+        let _ = release.send(());
+        source.await.unwrap();
+        result.expect("relay must deliver the available JPEG without a second frame").unwrap();
+        assert_eq!(received, expected);
     }
 
     #[tokio::test]

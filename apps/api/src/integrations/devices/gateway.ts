@@ -65,11 +65,14 @@ export const deviceStateSchema = z.object({
     deviceId: z.string().uuid(),
     online: z.boolean().optional(),
     firmwareVersion: z.string().max(64).optional(),
-    slots: z
-        .array(z.object({ id: z.string(), occupied: z.boolean(), sensorId: z.string().optional() }))
-        .optional(),
+    slots: z.array(z.object({ id: z.string(), occupied: z.boolean(), sensorId: z.string().optional() })).optional(),
     barriers: z
-        .array(z.object({ type: z.enum(["ENTRY", "EXIT"]), status: z.enum(["UNKNOWN", "OPEN", "CLOSED", "MOVING", "FAULT"]) }))
+        .array(
+            z.object({
+                type: z.enum(["ENTRY", "EXIT"]),
+                status: z.enum(["UNKNOWN", "OPEN", "CLOSED", "MOVING", "FAULT"]),
+            }),
+        )
         .optional(),
 });
 
@@ -183,10 +186,7 @@ export class MqttDeviceGateway implements DeviceGateway {
     private async markOffline(deviceId: string): Promise<void> {
         const snapshot = this.snapshots.get(deviceId);
         if (snapshot) snapshot.online = false;
-        await db
-            .update(devices)
-            .set({ status: "OFFLINE", updatedAt: new Date() })
-            .where(eq(devices.id, deviceId));
+        await db.update(devices).set({ status: "OFFLINE", updatedAt: new Date() }).where(eq(devices.id, deviceId));
         this.publishUpdate(deviceId, "OFFLINE", "availability");
         console.warn(`[MQTT] Device ${deviceId} did not answer ping; marked OFFLINE`);
     }
@@ -202,9 +202,7 @@ export class MqttDeviceGateway implements DeviceGateway {
     }
 
     listOnlineDeviceIds(): string[] {
-        return [...this.snapshots.entries()]
-            .filter(([, snapshot]) => snapshot.online)
-            .map(([id]) => id);
+        return [...this.snapshots.entries()].filter(([, snapshot]) => snapshot.online).map(([id]) => id);
     }
 
     async requestCommand(command: DeviceCommandRequest): Promise<DeviceCommandResult> {
@@ -258,7 +256,10 @@ export class MqttDeviceGateway implements DeviceGateway {
                     console.warn(`[MQTT] Ignoring sensor for ${space.code}: operator set ${space.status}`);
                     continue;
                 }
-                await db.update(parkingSpaces).set({ status: desired, updatedAt: new Date() }).where(eq(parkingSpaces.id, space.id));
+                await db
+                    .update(parkingSpaces)
+                    .set({ status: desired, updatedAt: new Date() })
+                    .where(eq(parkingSpaces.id, space.id));
                 await db.insert(auditLogs).values({
                     actorUsername: "system-sensor",
                     action: "SPACE_OCCUPANCY_CHANGED",
@@ -282,21 +283,19 @@ export class MqttDeviceGateway implements DeviceGateway {
             const snapshot = this.snapshots.get(deviceId);
             const hasDisplay = snapshot
                 ? !!snapshot.display
-                : await db.select({ capabilities: devices.capabilities }).from(devices)
-                    .where(eq(devices.id, deviceId))
-                    .then((rows) => rows[0]?.capabilities.includes("display.show_message"));
+                : await db
+                      .select({ capabilities: devices.capabilities })
+                      .from(devices)
+                      .where(eq(devices.id, deviceId))
+                      .then((rows) => rows[0]?.capabilities.includes("display.show_message"));
             if (!hasDisplay) {
                 this.welcomed.delete(deviceId);
                 return;
             }
-            const result = await this.requestCommand({
-                deviceId,
-                capability: "display.show_message",
-                payload: { line1: "PBL4 PARKING", line2: "MOI QUET THE", durationMs: 5000 },
-                timeoutMs: 5000,
-            });
-            if (result.status !== "ACCEPTED") this.welcomed.delete(deviceId);
-            console.log(`[MQTT] welcome LCD ${deviceId}: ${result.status} (${result.message ?? ""})`);
+            const { refreshIdleDisplays } = await import("../../modules/sessions/gate-workflow.ts");
+            const accepted = await refreshIdleDisplays(deviceId);
+            if (!accepted) this.welcomed.delete(deviceId);
+            console.log(`[MQTT] idle LCD ${deviceId}: ${accepted ? "ACCEPTED" : "unavailable"}`);
         } catch (error) {
             this.welcomed.delete(deviceId);
             console.error("[MQTT] welcome LCD failed:", error instanceof Error ? error.message : error);
@@ -476,18 +475,31 @@ export class MqttDeviceGateway implements DeviceGateway {
             this.publishUpdate(event.data.deviceId, "ONLINE", "event");
 
             if (event.data.type === "visitor.request") {
-                const payload = z.object({ direction: z.enum(["ENTRY", "EXIT"]) }).strict().safeParse(event.data.payload);
+                const payload = z
+                    .object({ direction: z.enum(["ENTRY", "EXIT"]) })
+                    .strict()
+                    .safeParse(event.data.payload);
                 const eventKey = `${event.data.deviceId}:${event.data.eventId}`;
-                if (retained || event.data.deviceId !== parts[2] || !payload.success
-                    || Math.abs(Date.now() - Date.parse(event.data.occurredAt)) > 10_000
-                    || this.visitorEvents.has(eventKey)) return;
+                if (
+                    retained ||
+                    event.data.deviceId !== parts[2] ||
+                    !payload.success ||
+                    Math.abs(Date.now() - Date.parse(event.data.occurredAt)) > 10_000 ||
+                    this.visitorEvents.has(eventKey)
+                )
+                    return;
                 this.visitorEvents.add(eventKey);
                 if (this.visitorEvents.size > 100) this.visitorEvents.delete(this.visitorEvents.values().next().value!);
                 void import("../../modules/sessions/gate-workflow.ts")
-                    .then(({ handleVisitorButton }) => handleVisitorButton({
-                        deviceId: event.data.deviceId, direction: payload.data.direction,
-                    }))
-                    .catch(error => console.error("[MQTT] Visitor button failed:", error instanceof Error ? error.message : error));
+                    .then(({ handleVisitorButton }) =>
+                        handleVisitorButton({
+                            deviceId: event.data.deviceId,
+                            direction: payload.data.direction,
+                        }),
+                    )
+                    .catch((error) =>
+                        console.error("[MQTT] Visitor button failed:", error instanceof Error ? error.message : error),
+                    );
             }
             if (event.data.type === "rfid.read") {
                 const payload = event.data.payload as { uid?: string; direction?: "ENTRY" | "EXIT" };
@@ -510,7 +522,10 @@ export class MqttDeviceGateway implements DeviceGateway {
                             });
                         })
                         .catch((err: unknown) => {
-                            console.error("[MQTT] RFID scan workflow failed:", err instanceof Error ? err.message : err);
+                            console.error(
+                                "[MQTT] RFID scan workflow failed:",
+                                err instanceof Error ? err.message : err,
+                            );
                         });
                 }
             }

@@ -22,7 +22,7 @@ const barriers = new Map<BarrierType, BarrierStatus>([
     ["ENTRY", "CLOSED"],
     ["EXIT", "CLOSED"],
 ]);
-let lcd = { line1: "PBL4 PARKING", line2: "READY" };
+let lcd = { line1: "SAN SANG", line2: "READY" };
 let client: mqtt.MqttClient;
 let readline: ReturnType<typeof createInterface>;
 
