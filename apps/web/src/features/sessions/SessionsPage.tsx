@@ -133,7 +133,12 @@ export function SessionsPage({ canWrite, history = false }: { canWrite: boolean;
                     động thực hiện từ nhận diện AI.
                 </Alert>
             )}
-            <Stack direction={{ xs: "column", md: "row" }} spacing={2}>
+            <Stack
+                direction={{ xs: "column", md: "row" }}
+                spacing={2}
+                useFlexGap
+                sx={{ flexWrap: "wrap", "& > .MuiTextField-root": { minWidth: 180, flex: { md: "0 1 200px" } } }}
+            >
                 {!history && (
                     <TextField
                         select
@@ -205,6 +210,7 @@ export function SessionsPage({ canWrite, history = false }: { canWrite: boolean;
             <QueryState pending={query.isPending} error={query.error} retry={query.refetch} />
             {query.data && (
                 <DataTable
+                    label={history ? "Lịch sử phiên đỗ xe" : "Danh sách phiên đỗ xe"}
                     rows={query.data.items}
                     page={page}
                     total={query.data.total}
@@ -232,6 +238,7 @@ export function SessionsPage({ canWrite, history = false }: { canWrite: boolean;
                         { label: "Giờ ra", render: (s) => dateTime(s.exitTime) },
                         {
                             label: "Phí đỗ xe",
+                            align: "right",
                             render: (s) => (s.finalFeeVnd === null ? "Chưa chốt phí" : money(s.finalFeeVnd)),
                         },
                         { label: "Trạng thái", render: (s) => <Status value={s.status} /> },
@@ -254,7 +261,8 @@ export function SessionsPage({ canWrite, history = false }: { canWrite: boolean;
                                                 Xác nhận ra
                                             </Button>
                                         )}
-                                        {(s.status === "AWAITING_PAYMENT" || (s.status === "COMPLETED" && s.paymentStatus === "UNPAID")) && (
+                                        {(s.status === "AWAITING_PAYMENT" ||
+                                            (s.status === "COMPLETED" && s.paymentStatus === "UNPAID")) && (
                                             <Button
                                                 startIcon={<PaymentsIcon />}
                                                 onClick={() => {
@@ -295,6 +303,14 @@ export function SessionsPage({ canWrite, history = false }: { canWrite: boolean;
                     <DialogTitle>Tạo phiên đỗ xe thủ công</DialogTitle>
                     <DialogContent>
                         <Stack spacing={2} sx={{ pt: 1 }}>
+                            <QueryState
+                                pending={gates.isPending || parking.isPending}
+                                error={gates.error ?? parking.error}
+                                retry={() => {
+                                    void gates.refetch();
+                                    void parking.refetch();
+                                }}
+                            />
                             <TextField
                                 required
                                 label="Biển số xe"
@@ -353,7 +369,7 @@ export function SessionsPage({ canWrite, history = false }: { canWrite: boolean;
                     <DialogActions>
                         <Button onClick={() => setCreateOpen(false)}>Hủy</Button>
                         <Button type="submit" variant="contained" disabled={create.isPending || !spaceId || !gateId}>
-                            Ghi nhận xe vào
+                            {create.isPending ? "Đang ghi nhận…" : "Ghi nhận xe vào"}
                         </Button>
                     </DialogActions>
                 </Stack>
@@ -377,8 +393,10 @@ export function SessionsPage({ canWrite, history = false }: { canWrite: boolean;
                             : "Chi tiết phiên đỗ xe"}
                 </DialogTitle>
                 <DialogContent>
-                    <Stack spacing={2}>
-                        <Typography variant="h6">{selected?.licensePlate}</Typography>
+                    <Stack spacing={2} sx={{ pt: 1, overflowWrap: "anywhere" }}>
+                        <Typography variant="h6" component="p">
+                            {selected?.licensePlate}
+                        </Typography>
                         <Typography>Giờ vào: {dateTime(selected?.entryTime)}</Typography>
                         <Typography>Giờ ra: {dateTime(selected?.exitTime)}</Typography>
                         <Typography>
@@ -402,7 +420,9 @@ export function SessionsPage({ canWrite, history = false }: { canWrite: boolean;
                         )}
                         {detail.data && (
                             <>
-                                <Typography variant="subtitle1">Thanh toán</Typography>
+                                <Typography variant="subtitle1" component="h3">
+                                    Thanh toán
+                                </Typography>
                                 {detail.data.payments.length ? (
                                     detail.data.payments.map((payment) => (
                                         <Typography key={payment.id}>
@@ -414,7 +434,9 @@ export function SessionsPage({ canWrite, history = false }: { canWrite: boolean;
                                 ) : (
                                     <Typography color="text.secondary">Chưa có thanh toán.</Typography>
                                 )}
-                                <Typography variant="subtitle1">Bằng chứng nhận diện</Typography>
+                                <Typography variant="subtitle1" component="h3">
+                                    Bằng chứng nhận diện
+                                </Typography>
                                 <Typography>
                                     Xe vào:{" "}
                                     {detail.data.entryEvidence
@@ -427,7 +449,9 @@ export function SessionsPage({ canWrite, history = false }: { canWrite: boolean;
                                         ? `${detail.data.exitEvidence.plateNumber ?? "Không rõ biển số"} - ${dateTime(detail.data.exitEvidence.capturedAt)} - ${detail.data.exitEvidence.verified ? "Đã xác minh" : "Chưa xác minh"}`
                                         : "Không có"}
                                 </Typography>
-                                <Typography variant="subtitle1">Nhật ký thao tác</Typography>
+                                <Typography variant="subtitle1" component="h3">
+                                    Nhật ký thao tác
+                                </Typography>
                                 {detail.data.auditLogs.length ? (
                                     detail.data.auditLogs.map((log) => (
                                         <Typography key={log.id}>
@@ -492,7 +516,7 @@ export function SessionsPage({ canWrite, history = false }: { canWrite: boolean;
                             }
                             onClick={() => update.mutate()}
                         >
-                            Xác nhận
+                            {update.isPending ? "Đang xác nhận…" : "Xác nhận"}
                         </Button>
                     )}
                 </DialogActions>

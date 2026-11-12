@@ -142,8 +142,13 @@ export function GateCameraPanel({
                     <Alert severity="warning">Chưa cấu hình {direction === "ENTRY" ? "cổng vào" : "cổng ra"}.</Alert>
                 ) : (
                     <>
-                        <Stack direction="row" sx={{ alignItems: "center", justifyContent: "space-between", gap: 1 }}>
-                            <Typography variant="subtitle2">{title ? `${title} (${gate.name})` : gate.name}</Typography>
+                        <Stack
+                            direction="row"
+                            sx={{ alignItems: "center", justifyContent: "space-between", flexWrap: "wrap", gap: 1 }}
+                        >
+                            <Typography variant="subtitle2" component="h2">
+                                {title ? `${title} (${gate.name})` : gate.name}
+                            </Typography>
                             <Status value={gate.status} />
                         </Stack>
                         {choices.length > 1 && (
@@ -230,7 +235,7 @@ export function GateCameraPanel({
                                 <Typography variant="caption">Đang xác minh và chờ thiết bị phản hồi…</Typography>
                             )}
                             {direction === "ENTRY" && workflow.data.phase !== "IDLE" && (
-                                <Typography variant="caption">Còn trống {workflow.data.freeSlots} slot</Typography>
+                                <Typography variant="caption">Còn trống {workflow.data.freeSlots} chỗ đỗ</Typography>
                             )}
                         </Stack>
                     </Alert>
@@ -326,15 +331,15 @@ export function GateCameraPanel({
                                             ĐỐI CHIẾU BIỂN SỐ LÚC RA & VÀO:
                                         </Typography>
                                         <Grid container spacing={1} sx={{ mt: 0.5, alignItems: "center" }}>
-                                            <Grid size={{ xs: 5 }}>
+                                            <Grid size={{ xs: 12, sm: 5 }}>
                                                 <Typography variant="caption" color="textSecondary">
-                                                    Lúc vào (Entry)
+                                                    Lúc vào
                                                 </Typography>
                                                 <Typography variant="body2" color="primary.main">
                                                     {rfidStatus.entryPlate ?? "Chưa ghi nhận"}
                                                 </Typography>
                                             </Grid>
-                                            <Grid size={{ xs: 2 }} sx={{ textAlign: "center" }}>
+                                            <Grid size={{ xs: 12, sm: 2 }} sx={{ textAlign: "center" }}>
                                                 {rfidStatus.entryPlate &&
                                                 rfidStatus.plate &&
                                                 rfidStatus.entryPlate.replace(/[^A-Z0-9]/gi, "").toUpperCase() ===
@@ -344,9 +349,12 @@ export function GateCameraPanel({
                                                     <Chip label="Không khớp" color="error" size="small" />
                                                 )}
                                             </Grid>
-                                            <Grid size={{ xs: 5 }} sx={{ textAlign: "right" }}>
+                                            <Grid
+                                                size={{ xs: 12, sm: 5 }}
+                                                sx={{ textAlign: { xs: "left", sm: "right" } }}
+                                            >
                                                 <Typography variant="caption" color="text.secondary">
-                                                    Lúc ra (Exit)
+                                                    Lúc ra
                                                 </Typography>
                                                 <Typography
                                                     variant="body2"
@@ -479,7 +487,7 @@ export function GateCameraPanel({
                     </>
                 )}
                 {!gate?.isActive && gate && <Alert severity="warning">Cổng đang ngừng hoạt động.</Alert>}
-                {previewError && <Alert severity="warning">Không thể nhận dữ liệu nhận diện realtime.</Alert>}
+                {previewError && <Alert severity="warning">Không thể nhận dữ liệu nhận diện thời gian thực.</Alert>}
                 <Typography variant="body2">
                     Biển số gần nhất: <strong>{latest?.plateNumber ?? "Chưa nhận diện"}</strong>
                 </Typography>

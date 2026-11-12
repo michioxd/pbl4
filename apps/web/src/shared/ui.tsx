@@ -47,9 +47,12 @@ export function Page({
     children: ReactNode;
 }) {
     return (
-        <Stack spacing={2} sx={{ width: "100%", maxWidth: 1700 }}>
-            <Stack direction="row" sx={{ alignItems: "center", justifyContent: "space-between", gap: 2 }}>
-                <Box>
+        <Stack spacing={2} sx={{ width: "100%", maxWidth: 1700, minWidth: 0 }}>
+            <Stack
+                direction={{ xs: "column", sm: "row" }}
+                sx={{ alignItems: { xs: "stretch", sm: "center" }, justifyContent: "space-between", gap: 2 }}
+            >
+                <Box sx={{ minWidth: 0 }}>
                     <Typography variant="h6" component="h1">
                         {title}
                     </Typography>
@@ -70,7 +73,7 @@ export function Panel({ title, children }: { title?: string; children: ReactNode
         <Card variant="outlined">
             <CardContent>
                 {title && (
-                    <Typography variant="subtitle2" sx={{ mb: 2 }}>
+                    <Typography variant="subtitle2" component="h2" sx={{ mb: 2 }}>
                         {title}
                     </Typography>
                 )}
@@ -103,24 +106,36 @@ export function QueryState({ pending, error, retry }: { pending: boolean; error:
 export function DataTable<T extends { id: string }>({
     rows,
     columns,
+    label,
     page,
     total,
     onPage,
 }: {
     rows: T[];
-    columns: { label: string; render: (row: T) => ReactNode }[];
+    columns: { label: string; align?: "left" | "right" | "center"; render: (row: T) => ReactNode }[];
+    label?: string;
     page?: number;
     total?: number;
     onPage?: (page: number) => void;
 }) {
     return (
-        <Card variant="outlined">
-            <TableContainer>
-                <Table size="small">
+        <Card variant="outlined" sx={{ minWidth: 0 }}>
+            <TableContainer
+                role="region"
+                aria-label={label ?? "Bảng dữ liệu"}
+                tabIndex={0}
+                sx={{ "&:focus-visible": { outline: "2px solid", outlineColor: "primary.main", outlineOffset: -2 } }}
+            >
+                <Table size="small" aria-label={label ?? "Bảng dữ liệu"}>
                     <TableHead>
                         <TableRow>
                             {columns.map((c) => (
-                                <TableCell key={c.label} sx={{ whiteSpace: "nowrap", bgcolor: "action.hover" }}>
+                                <TableCell
+                                    key={c.label}
+                                    scope="col"
+                                    align={c.align}
+                                    sx={{ whiteSpace: "nowrap", bgcolor: "action.hover" }}
+                                >
                                     {c.label}
                                 </TableCell>
                             ))}
@@ -137,7 +152,15 @@ export function DataTable<T extends { id: string }>({
                             rows.map((row) => (
                                 <TableRow key={row.id} hover>
                                     {columns.map((c) => (
-                                        <TableCell key={c.label}>{c.render(row)}</TableCell>
+                                        <TableCell
+                                            key={c.label}
+                                            align={c.align}
+                                            sx={
+                                                c.align === "right" ? { fontVariantNumeric: "tabular-nums" } : undefined
+                                            }
+                                        >
+                                            {c.render(row)}
+                                        </TableCell>
                                     ))}
                                 </TableRow>
                             ))

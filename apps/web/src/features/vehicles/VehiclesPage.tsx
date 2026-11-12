@@ -98,7 +98,7 @@ export function VehiclesPage({ canWrite }: { canWrite: boolean }) {
                 )
             }
         >
-            <Stack direction={{ xs: "column", sm: "row" }} spacing={2}>
+            <Stack direction={{ xs: "column", sm: "row" }} spacing={2} useFlexGap sx={{ flexWrap: "wrap" }}>
                 <TextField
                     size="small"
                     label="Tìm biển số xe"
@@ -130,6 +130,7 @@ export function VehiclesPage({ canWrite }: { canWrite: boolean }) {
             <QueryState pending={query.isPending} error={query.error} retry={query.refetch} />
             {query.data && (
                 <DataTable
+                    label="Danh sách xe đăng ký"
                     rows={query.data.items}
                     page={page}
                     total={query.data.total}
@@ -137,7 +138,11 @@ export function VehiclesPage({ canWrite }: { canWrite: boolean }) {
                     columns={[
                         {
                             label: "Biển số xe",
-                            render: (v) => <Button startIcon={<VisibilityIcon />} onClick={() => setDetailId(v.id)}>{v.licensePlate}</Button>,
+                            render: (v) => (
+                                <Button startIcon={<VisibilityIcon />} onClick={() => setDetailId(v.id)}>
+                                    {v.licensePlate}
+                                </Button>
+                            ),
                         },
                         { label: "Loại xe", render: (v) => labels[v.vehicleType] },
                         { label: "Chủ xe", render: (v) => v.ownerName || "Chưa cung cấp" },
@@ -146,7 +151,7 @@ export function VehiclesPage({ canWrite }: { canWrite: boolean }) {
                         {
                             label: "Thao tác",
                             render: (v) => (
-                                <Stack direction="row" spacing={1}>
+                                <Stack direction="row" spacing={1} useFlexGap sx={{ flexWrap: "wrap" }}>
                                     <Button
                                         component={Link}
                                         startIcon={<HistoryIcon />}
@@ -232,7 +237,7 @@ export function VehiclesPage({ canWrite }: { canWrite: boolean }) {
                     <DialogActions>
                         <Button onClick={() => setEditing(false)}>Hủy</Button>
                         <Button type="submit" variant="contained" disabled={save.isPending}>
-                            Lưu xe
+                            {save.isPending ? "Đang lưu…" : "Lưu xe"}
                         </Button>
                     </DialogActions>
                 </Stack>
@@ -255,7 +260,7 @@ export function VehiclesPage({ canWrite }: { canWrite: boolean }) {
                 <DialogContent>
                     <QueryState pending={detail.isPending} error={detail.error} retry={detail.refetch} />
                     {detail.data && (
-                        <Stack spacing={2}>
+                        <Stack spacing={2} sx={{ pt: 1, overflowWrap: "anywhere" }}>
                             <Typography>
                                 {detail.data.licensePlate} - {labels[detail.data.vehicleType]}
                             </Typography>
@@ -289,7 +294,7 @@ export function VehiclesPage({ canWrite }: { canWrite: boolean }) {
                                         variant="contained"
                                         disabled={associateTag.isPending || !tagCode.trim()}
                                     >
-                                        Liên kết thẻ
+                                        {associateTag.isPending ? "Đang liên kết…" : "Liên kết thẻ"}
                                     </Button>
                                 </Stack>
                             )}

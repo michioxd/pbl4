@@ -14,6 +14,7 @@ import {
     MenuItem,
     Stack,
     TextField,
+    Typography,
 } from "@mui/material";
 import { api, refresh } from "../../services/api";
 import { DataTable, Page, QueryState } from "../../shared/ui";
@@ -90,9 +91,13 @@ export function AdminPage({ canWrite }: { canWrite: boolean }) {
                 }}
                 sx={{ maxWidth: 400 }}
             />
+            <Typography variant="subtitle2" component="h2">
+                Tài khoản người dùng
+            </Typography>
             <QueryState pending={users.isPending} error={users.error} retry={users.refetch} />
             {users.data && (
                 <DataTable
+                    label="Tài khoản người dùng"
                     rows={users.data.items}
                     page={page}
                     total={users.data.total}
@@ -105,14 +110,25 @@ export function AdminPage({ canWrite }: { canWrite: boolean }) {
                         { label: "Trạng thái", render: (u) => (u.isActive ? "Hoạt động" : "Đã khóa") },
                         {
                             label: "Thao tác",
-                            render: (u) => (canWrite ? <Button startIcon={<EditIcon />} onClick={() => open(u)}>Sửa</Button> : "Chỉ xem"),
+                            render: (u) =>
+                                canWrite ? (
+                                    <Button startIcon={<EditIcon />} onClick={() => open(u)}>
+                                        Sửa
+                                    </Button>
+                                ) : (
+                                    "Chỉ xem"
+                                ),
                         },
                     ]}
                 />
             )}
+            <Typography variant="subtitle2" component="h2">
+                Nhật ký kiểm toán
+            </Typography>
             <QueryState pending={audit.isPending} error={audit.error} retry={audit.refetch} />
             {audit.data && (
                 <DataTable
+                    label="Nhật ký kiểm toán"
                     rows={audit.data.items}
                     page={auditPage}
                     total={audit.data.total}
@@ -191,7 +207,7 @@ export function AdminPage({ canWrite }: { canWrite: boolean }) {
                     <DialogActions>
                         <Button onClick={() => setEditing(false)}>Hủy</Button>
                         <Button type="submit" variant="contained" disabled={save.isPending}>
-                            Lưu
+                            {save.isPending ? "Đang lưu…" : "Lưu người dùng"}
                         </Button>
                     </DialogActions>
                 </Stack>

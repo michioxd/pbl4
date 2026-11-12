@@ -36,8 +36,11 @@ export function PlateCrop({
         <Paper variant="outlined" sx={{ overflow: "hidden" }}>
             <Typography variant="caption" color="text.secondary" sx={{ px: 1, pt: 0.5, display: "block" }}>
                 {label}
+                {!snapshotUrl && " — Chưa có ảnh"}
             </Typography>
             <Box
+                role="img"
+                aria-label={snapshotUrl ? label : `${label}: chưa có ảnh`}
                 sx={{
                     width: "100%",
                     aspectRatio: "3 / 1",

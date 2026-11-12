@@ -1,12 +1,13 @@
 import { useState } from "react";
 import { useQuery } from "@tanstack/react-query";
-import { Alert, Button, Grid, Stack, TextField, Typography } from "@mui/material";
+import { Alert, Box, Button, Grid, Stack, TextField, Typography, useMediaQuery } from "@mui/material";
 import { LineChart } from "@mui/x-charts/LineChart";
 import { BarChart } from "@mui/x-charts/BarChart";
 import { api } from "../../services/api";
 import { DataTable, Page, Panel, QueryState, Status } from "../../shared/ui";
 import { dateTime, money } from "../../shared/format";
 
+const chartLocaleText = { loading: "Đang tải biểu đồ…", noData: "Không có dữ liệu trong khoảng thời gian này." };
 const TIME_ZONE = "Asia/Ho_Chi_Minh";
 const localDay = (date = new Date()) => {
     const parts = new Intl.DateTimeFormat("vi-VN", {
@@ -36,7 +37,58 @@ const chartMessage = (pending: boolean, error: unknown, empty: boolean) =>
           : empty
             ? "Không có dữ liệu trong khoảng thời gian này."
             : null;
+function ReportData({
+    report,
+    includePeakHours = false,
+}: {
+    report: Awaited<ReturnType<typeof api.analytics.report.query>>;
+    includePeakHours?: boolean;
+}) {
+    return (
+        <Box
+            component="details"
+            sx={{ minWidth: 0, "& > summary": { cursor: "pointer", py: 1.5, typography: "body2" } }}
+        >
+            <summary>Xem dữ liệu biểu đồ dạng bảng</summary>
+            <Stack spacing={2}>
+                <DataTable
+                    label="Dữ liệu vận hành theo ngày"
+                    rows={report.daily.map((row) => ({ ...row, id: row.date }))}
+                    columns={[
+                        {
+                            label: "Ngày",
+                            render: (row) =>
+                                new Intl.DateTimeFormat("vi-VN", { timeZone: TIME_ZONE }).format(
+                                    new Date(`${row.date.slice(0, 10)}T00:00:00+07:00`),
+                                ),
+                        },
+                        { label: "Lượt vào", align: "right", render: (row) => row.sessions.toLocaleString("vi-VN") },
+                        { label: "Lượt ra", align: "right", render: (row) => row.exits.toLocaleString("vi-VN") },
+                        { label: "Doanh thu", align: "right", render: (row) => money(row.revenueVnd) },
+                        {
+                            label: "Công suất",
+                            align: "right",
+                            render: (row) => `${row.occupancy.toLocaleString("vi-VN")}%`,
+                        },
+                    ]}
+                />
+                {includePeakHours && (
+                    <DataTable
+                        label="Số lượt xe theo khung giờ"
+                        rows={report.peakHours.map((row) => ({ ...row, id: String(row.hour) }))}
+                        columns={[
+                            { label: "Khung giờ", render: (row) => `${String(row.hour).padStart(2, "0")}:00` },
+                            { label: "Lượt xe", align: "right", render: (row) => row.count.toLocaleString("vi-VN") },
+                        ]}
+                    />
+                )}
+            </Stack>
+        </Box>
+    );
+}
+
 export function DashboardPage() {
+    const reducedMotion = useMediaQuery("(prefers-reduced-motion: reduce)");
     const summary = useQuery({
         queryKey: ["dashboard"],
         queryFn: () => api.dashboard.summary.query(),
@@ -74,7 +126,11 @@ export function DashboardPage() {
                     <Grid key={title} size={{ xs: 12, sm: 6, lg: title === "Doanh thu hôm nay" ? 12 : 3 }}>
                         <Panel>
                             <Typography variant="subtitle2">{title}</Typography>
-                            <Typography variant="h4" sx={{ my: 1 }}>
+                            <Typography
+                                variant="h4"
+                                component="p"
+                                sx={{ my: 1, fontVariantNumeric: "tabular-nums", overflowWrap: "anywhere" }}
+                            >
                                 {value}
                             </Typography>
                             <Typography variant="caption" color="text.secondary">
@@ -109,11 +165,22 @@ export function DashboardPage() {
                             <Grid key={chart.title} size={{ xs: 12, lg: 6 }}>
                                 <Panel title={chart.title}>
                                     {chartMessage(report.isPending, report.error, !report.data?.daily.length) ? (
-                                        <Typography color={report.error ? "error" : "text.secondary"}>
+                                        <Typography
+                                            role="status"
+                                            color={report.error ? "error" : "text.secondary"}
+                                            sx={{
+                                                minHeight: 240,
+                                                display: "grid",
+                                                alignContent: "center",
+                                                textAlign: "center",
+                                            }}
+                                        >
                                             {chartMessage(report.isPending, report.error, !report.data?.daily.length)}
                                         </Typography>
                                     ) : (
                                         <LineChart
+                                            localeText={chartLocaleText}
+                                            skipAnimation={reducedMotion}
                                             height={240}
                                             xAxis={[
                                                 {
@@ -149,12 +216,13 @@ export function DashboardPage() {
                     </Panel>
                 </Grid>
                 <Grid size={12}>
-                    <Typography variant="h6" sx={{ mb: 2 }}>
+                    <Typography variant="h6" component="h2" sx={{ mb: 2 }}>
                         Hoạt động gần đây
                     </Typography>
                     <QueryState pending={sessions.isPending} error={sessions.error} retry={sessions.refetch} />
                     {sessions.data && (
                         <DataTable
+                            label="Hoạt động xe gần đây"
                             rows={sessions.data.items.slice(0, 8)}
                             columns={[
                                 { label: "Biển số xe", render: (s) => s.licensePlate },
@@ -172,11 +240,13 @@ export function DashboardPage() {
                     )}
                 </Grid>
             </Grid>
+            {report.data && <ReportData report={report.data} />}
         </Page>
     );
 }
 
 export function AnalyticsPage() {
+    const reducedMotion = useMediaQuery("(prefers-reduced-motion: reduce)");
     const [from, setFrom] = useState(monthAgo);
     const [to, setTo] = useState(localDay);
     const query = useQuery({
@@ -189,6 +259,7 @@ export function AnalyticsPage() {
         enabled: !!from && !!to && from <= to,
     });
     const report = query.data;
+    const validRange = !!from && !!to && from <= to;
     function exportCsv() {
         if (!report) return;
         const csv =
@@ -231,8 +302,12 @@ export function AnalyticsPage() {
                     slotProps={{ inputLabel: { shrink: true } }}
                 />
             </Stack>
-            {from > to ? (
-                <Alert severity="error">Ngày bắt đầu phải trước hoặc bằng ngày kết thúc.</Alert>
+            {!validRange ? (
+                <Alert severity="error">
+                    {!from || !to
+                        ? "Vui lòng chọn đầy đủ ngày bắt đầu và ngày kết thúc."
+                        : "Ngày bắt đầu phải trước hoặc bằng ngày kết thúc."}
+                </Alert>
             ) : (
                 <QueryState pending={query.isPending} error={query.error} retry={query.refetch} />
             )}
@@ -248,7 +323,13 @@ export function AnalyticsPage() {
                         ].map(([title, value]) => (
                             <Grid key={title} size={{ xs: 12, sm: 6, lg: 3 }}>
                                 <Panel title={String(title)}>
-                                    <Typography variant="h4">{value}</Typography>
+                                    <Typography
+                                        variant="h4"
+                                        component="p"
+                                        sx={{ fontVariantNumeric: "tabular-nums", overflowWrap: "anywhere" }}
+                                    >
+                                        {typeof value === "number" ? value.toLocaleString("vi-VN") : value}
+                                    </Typography>
                                 </Panel>
                             </Grid>
                         ))}
@@ -257,6 +338,8 @@ export function AnalyticsPage() {
                         <Grid size={{ xs: 12, lg: 6 }}>
                             <Panel title="Doanh thu theo ngày">
                                 <LineChart
+                                    localeText={chartLocaleText}
+                                    skipAnimation={reducedMotion}
                                     height={280}
                                     xAxis={[{ scaleType: "point", data: report.daily.map((r) => shortDate(r.date)) }]}
                                     series={[
@@ -273,6 +356,8 @@ export function AnalyticsPage() {
                         <Grid size={{ xs: 12, lg: 6 }}>
                             <Panel title="Công suất theo ngày">
                                 <LineChart
+                                    localeText={chartLocaleText}
+                                    skipAnimation={reducedMotion}
                                     height={280}
                                     xAxis={[{ scaleType: "point", data: report.daily.map((r) => shortDate(r.date)) }]}
                                     yAxis={[{ min: 0, max: 100 }]}
@@ -289,6 +374,8 @@ export function AnalyticsPage() {
                         <Grid size={{ xs: 12, lg: 6 }}>
                             <Panel title="Lượt xe vào / ra theo ngày">
                                 <BarChart
+                                    localeText={chartLocaleText}
+                                    skipAnimation={reducedMotion}
                                     height={280}
                                     xAxis={[{ scaleType: "band", data: report.daily.map((r) => shortDate(r.date)) }]}
                                     series={[
@@ -302,6 +389,8 @@ export function AnalyticsPage() {
                             <Panel title="Khung giờ cao điểm">
                                 {report.peakHours.length ? (
                                     <BarChart
+                                        localeText={chartLocaleText}
+                                        skipAnimation={reducedMotion}
                                         height={280}
                                         xAxis={[
                                             {
@@ -314,13 +403,23 @@ export function AnalyticsPage() {
                                         series={[{ data: report.peakHours.map((r) => r.count), label: "Lượt xe" }]}
                                     />
                                 ) : (
-                                    <Typography color="text.secondary">
+                                    <Typography
+                                        role="status"
+                                        color="text.secondary"
+                                        sx={{
+                                            minHeight: 280,
+                                            display: "grid",
+                                            alignContent: "center",
+                                            textAlign: "center",
+                                        }}
+                                    >
                                         Không có dữ liệu trong khoảng thời gian này.
                                     </Typography>
                                 )}
                             </Panel>
                         </Grid>
                     </Grid>
+                    <ReportData report={report} includePeakHours />
                 </>
             )}
         </Page>

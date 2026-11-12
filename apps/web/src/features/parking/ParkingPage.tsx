@@ -63,8 +63,13 @@ export function ParkingPage({ canEdit = false }: { canEdit?: boolean }) {
             description="Các chỗ đỗ tự sắp xếp theo khu vực. Chỉ quản trị viên được quản lý khu vực và chỗ đỗ."
             action={
                 canEdit && (
-                    <Stack direction="row" spacing={1}>
-                        <Button variant="outlined" startIcon={<AddIcon />} disabled={!parking.data} onClick={() => setZoneEditor(null)}>
+                    <Stack direction="row" spacing={1} useFlexGap sx={{ flexWrap: "wrap" }}>
+                        <Button
+                            variant="outlined"
+                            startIcon={<AddIcon />}
+                            disabled={!parking.data}
+                            onClick={() => setZoneEditor(null)}
+                        >
                             Thêm khu vực
                         </Button>
                         <Button
@@ -95,7 +100,7 @@ export function ParkingPage({ canEdit = false }: { canEdit?: boolean }) {
                                 : 0
                         }
                     />
-                    <Stack direction={{ xs: "column", sm: "row" }} spacing={2}>
+                    <Stack direction={{ xs: "column", sm: "row" }} spacing={2} useFlexGap sx={{ flexWrap: "wrap" }}>
                         <TextField
                             select
                             size="small"
@@ -146,8 +151,12 @@ export function ParkingPage({ canEdit = false }: { canEdit?: boolean }) {
                                         {parking.data.spaces.filter((space) => space.zoneId === item.id).length} chỗ đỗ
                                     </Typography>
                                     {canEdit && (
-                                        <Stack direction="row" spacing={1}>
-                                            <Button size="small" startIcon={<EditIcon />} onClick={() => setZoneEditor(item)}>
+                                        <Stack direction="row" spacing={1} useFlexGap sx={{ flexWrap: "wrap" }}>
+                                            <Button
+                                                size="small"
+                                                startIcon={<EditIcon />}
+                                                onClick={() => setZoneEditor(item)}
+                                            >
                                                 Sửa khu vực
                                             </Button>
                                             <Button
@@ -165,6 +174,13 @@ export function ParkingPage({ canEdit = false }: { canEdit?: boolean }) {
                                         </Stack>
                                     )}
                                 </Stack>
+                                {!parking.data.spaces.some(
+                                    (space) => space.zoneId === item.id && (!status || space.status === status),
+                                ) && (
+                                    <Typography variant="body2" color="text.secondary" role="status">
+                                        Không có chỗ đỗ phù hợp trong khu vực này.
+                                    </Typography>
+                                )}
                                 <Box
                                     sx={{
                                         display: "grid",
@@ -269,7 +285,7 @@ export function ParkingPage({ canEdit = false }: { canEdit?: boolean }) {
                     <DialogActions>
                         <Button onClick={() => setAdding(false)}>Hủy</Button>
                         <Button type="submit" variant="contained" disabled={add.isPending || !zoneId || !code.trim()}>
-                            Thêm chỗ đỗ
+                            {add.isPending ? "Đang thêm…" : "Thêm chỗ đỗ"}
                         </Button>
                     </DialogActions>
                 </Stack>

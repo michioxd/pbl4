@@ -1,4 +1,4 @@
-import { useEffect, useState } from "react";
+import { useState } from "react";
 import { useMutation, useQuery } from "@tanstack/react-query";
 import { Alert, Button, Checkbox, FormControlLabel, MenuItem, Stack, TextField } from "@mui/material";
 import { api, refresh } from "../../services/api";
@@ -8,9 +8,9 @@ import { labels, money } from "../../shared/format";
 type VehicleType = "CAR" | "MOTORBIKE" | "TRUCK" | "BUS" | "OTHER";
 type GateStatus = "OPEN" | "CLOSED" | "MAINTENANCE";
 export function SettingsPage({ canWrite }: { canWrite: boolean }) {
-    const [lotName, setLotName] = useState(""),
-        [lotAddress, setLotAddress] = useState(""),
-        [lotActive, setLotActive] = useState(true);
+    const [lotNameDraft, setLotName] = useState<string>(),
+        [lotAddressDraft, setLotAddress] = useState<string>(),
+        [lotActiveDraft, setLotActive] = useState<boolean>();
     const [gateId, setGateId] = useState(""),
         [gateName, setGateName] = useState(""),
         [gateActive, setGateActive] = useState(true),
@@ -26,6 +26,9 @@ export function SettingsPage({ canWrite }: { canWrite: boolean }) {
     const [entryAutoCloseDraft, setEntryAutoClose] = useState<number>();
     const [exitAutoCloseDraft, setExitAutoClose] = useState<number>();
     const parking = useQuery({ queryKey: ["settings-parking"], queryFn: () => api.parking.get.query() });
+    const lotName = lotNameDraft ?? parking.data?.name ?? "";
+    const lotAddress = lotAddressDraft ?? parking.data?.address ?? "";
+    const lotActive = lotActiveDraft ?? parking.data?.isActive ?? true;
     const gates = useQuery({ queryKey: ["settings-gates"], queryFn: () => api.gates.list.query({ page: 1 }) });
     const pricing = useQuery({
         queryKey: ["pricing"],
@@ -116,12 +119,6 @@ export function SettingsPage({ canWrite }: { canWrite: boolean }) {
             }),
         onSuccess: refresh,
     });
-    useEffect(() => {
-        if (!parking.data) return;
-        setLotName(parking.data.name);
-        setLotAddress(parking.data.address ?? "");
-        setLotActive(parking.data.isActive);
-    }, [parking.data]);
     const result = (mutation: { error: Error | null; isSuccess: boolean }, success: string) => (
         <>
             {mutation.error && <Alert severity="error">{mutation.error.message}</Alert>}
@@ -130,18 +127,19 @@ export function SettingsPage({ canWrite }: { canWrite: boolean }) {
     );
     return (
         <Page title="Cấu hình vận hành" description="Bãi xe, cổng, biểu phí và tùy chọn hệ thống.">
-            <QueryState
-                pending={parking.isPending || gates.isPending}
-                error={parking.error ?? gates.error}
-                retry={() => {
-                    void parking.refetch();
-                    void gates.refetch();
-                }}
-            />
             <Panel title="Bãi xe">
+                <QueryState pending={parking.isPending} error={parking.error} retry={parking.refetch} />
                 <Stack spacing={2}>
                     {canWrite && (
-                        <Stack direction={{ xs: "column", md: "row" }} sx={{ gap: 1 }}>
+                        <Stack
+                            direction={{ xs: "column", md: "row" }}
+                            sx={{
+                                gap: 2,
+                                flexWrap: "wrap",
+                                alignItems: { md: "center" },
+                                "& > .MuiTextField-root": { flex: { md: "1 1 180px" }, minWidth: 0 },
+                            }}
+                        >
                             <TextField
                                 label="Tên bãi"
                                 required
@@ -161,7 +159,7 @@ export function SettingsPage({ canWrite }: { canWrite: boolean }) {
                             />
                             <Button
                                 variant="contained"
-                                disabled={!lotName.trim() || saveLot.isPending}
+                                disabled={!parking.isSuccess || !lotName.trim() || saveLot.isPending}
                                 onClick={() => saveLot.mutate()}
                             >
                                 Lưu bãi xe
@@ -172,9 +170,11 @@ export function SettingsPage({ canWrite }: { canWrite: boolean }) {
                 </Stack>
             </Panel>
             <Panel title="Cổng">
+                <QueryState pending={gates.isPending} error={gates.error} retry={gates.refetch} />
                 <Stack spacing={2}>
                     {gates.data && (
                         <DataTable
+                            label="Danh sách cổng"
                             rows={gates.data.items}
                             columns={[
                                 {
@@ -198,7 +198,15 @@ export function SettingsPage({ canWrite }: { canWrite: boolean }) {
                         />
                     )}
                     {canWrite && (
-                        <Stack direction={{ xs: "column", md: "row" }} sx={{ gap: 1 }}>
+                        <Stack
+                            direction={{ xs: "column", md: "row" }}
+                            sx={{
+                                gap: 2,
+                                flexWrap: "wrap",
+                                alignItems: { md: "center" },
+                                "& > .MuiTextField-root": { flex: { md: "1 1 180px" }, minWidth: 0 },
+                            }}
+                        >
                             <TextField
                                 label="Tên cổng"
                                 required
@@ -236,23 +244,38 @@ export function SettingsPage({ canWrite }: { canWrite: boolean }) {
                 </Stack>
             </Panel>
             <Panel title="Biểu phí">
+                <QueryState pending={pricing.isPending} error={pricing.error} retry={pricing.refetch} />
                 <Stack spacing={2}>
                     {pricing.data && (
                         <DataTable
+                            label="Biểu phí đỗ xe"
                             rows={pricing.data}
                             columns={[
                                 { label: "Tên", render: (v) => v.name },
                                 { label: "Loại xe", render: (v) => labels[v.vehicleType] },
-                                { label: "Mức đầu", render: (v) => `${money(v.baseFeeVnd)} / ${v.baseMinutes} phút` },
+                                {
+                                    label: "Mức đầu",
+                                    align: "right",
+                                    render: (v) => `${money(v.baseFeeVnd)} / ${v.baseMinutes} phút`,
+                                },
                                 {
                                     label: "Mức tiếp",
+                                    align: "right",
                                     render: (v) => `${money(v.additionalFeeVnd)} / ${v.additionalMinutes} phút`,
                                 },
                             ]}
                         />
                     )}
                     {canWrite && (
-                        <Stack direction={{ xs: "column", md: "row" }} sx={{ gap: 1 }}>
+                        <Stack
+                            direction={{ xs: "column", md: "row" }}
+                            sx={{
+                                gap: 2,
+                                flexWrap: "wrap",
+                                alignItems: { md: "center" },
+                                "& > .MuiTextField-root": { flex: { md: "1 1 180px" }, minWidth: 0 },
+                            }}
+                        >
                             <TextField label="Tên biểu phí" value={name} onChange={(e) => setName(e.target.value)} />
                             <TextField
                                 select
@@ -296,26 +319,27 @@ export function SettingsPage({ canWrite }: { canWrite: boolean }) {
                 </Stack>
             </Panel>
             <Panel title="Tùy chọn hệ thống">
+                <QueryState pending={system.isPending} error={system.error} retry={system.refetch} />
                 <Stack spacing={2}>
                     <TextField
                         label="Tên địa điểm"
                         required
                         value={siteName}
                         onChange={(e) => setSiteName(e.target.value)}
-                        disabled={!canWrite}
+                        disabled={!canWrite || !system.isSuccess || savePreferences.isPending}
                     />
                     <TextField
                         label="Số điện thoại liên hệ"
                         value={contactPhone}
                         onChange={(e) => setContactPhone(e.target.value)}
-                        disabled={!canWrite}
+                        disabled={!canWrite || !system.isSuccess || savePreferences.isPending}
                     />
                     <TextField
                         label="Tự đóng cổng vào sau (giây)"
                         type="number"
                         value={entryAutoClose}
                         onChange={(e) => setEntryAutoClose(Number(e.target.value))}
-                        disabled={!canWrite}
+                        disabled={!canWrite || !system.isSuccess || savePreferences.isPending}
                         helperText="0 = giữ mở thủ công"
                     />
                     <TextField
@@ -323,13 +347,13 @@ export function SettingsPage({ canWrite }: { canWrite: boolean }) {
                         type="number"
                         value={exitAutoClose}
                         onChange={(e) => setExitAutoClose(Number(e.target.value))}
-                        disabled={!canWrite}
+                        disabled={!canWrite || !system.isSuccess || savePreferences.isPending}
                         helperText="0 = giữ mở thủ công"
                     />
                     {canWrite && (
                         <Button
                             variant="contained"
-                            disabled={savePreferences.isPending || !siteName.trim()}
+                            disabled={!system.isSuccess || savePreferences.isPending || !siteName.trim()}
                             onClick={() => savePreferences.mutate()}
                         >
                             Lưu tùy chọn

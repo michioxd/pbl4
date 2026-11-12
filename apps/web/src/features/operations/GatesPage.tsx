@@ -52,10 +52,13 @@ export function GatesPage({ canWrite }: { canWrite: boolean }) {
                     <GateCameraPanel direction="EXIT" gates={gates.data?.items ?? []} />
                 </Grid>
             </Grid>
-            <Typography variant="h6">Lịch sử nhận diện</Typography>
+            <Typography variant="h6" component="h2">
+                Lịch sử nhận diện
+            </Typography>
             <QueryState pending={detections.isPending} error={detections.error} retry={detections.refetch} />
             {detections.data && (
                 <DataTable
+                    label="Lịch sử nhận diện biển số"
                     rows={detections.data.items}
                     page={page}
                     total={detections.data.total}

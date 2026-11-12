@@ -126,13 +126,19 @@ function NavMenu({ role, onNavigate }: { role: string; onNavigate?: () => void }
     const visible = useMemo(() => NAV_ITEMS.filter((item) => isVisible(item, role)), [role]);
 
     return (
-        <List dense sx={{ p: 1, flexGrow: 1 }}>
+        <List aria-label="Điều hướng chính" dense sx={{ p: 1, flexGrow: 1 }}>
             {visible.map((item) => {
                 const active = item.path === "/" ? location.pathname === "/" : location.pathname.startsWith(item.path);
 
                 return (
                     <ListItem key={item.path} disablePadding sx={{ display: "block" }}>
-                        <ListItemButton component={NavLink} to={item.path} selected={active} onClick={onNavigate}>
+                        <ListItemButton
+                            component={NavLink}
+                            to={item.path}
+                            selected={active}
+                            onClick={onNavigate}
+                            sx={{ minHeight: { xs: 48, md: 40 } }}
+                        >
                             <ListItemIcon>{item.icon}</ListItemIcon>
                             <ListItemText
                                 primary={item.label}
@@ -176,7 +182,14 @@ function UserFooter({
                 </Box>
             )}
             <Tooltip title="Tùy chọn">
-                <IconButton size="small" onClick={(e) => setAnchor(e.currentTarget)} sx={{ ml: compact ? "auto" : 0 }}>
+                <IconButton
+                    size="small"
+                    aria-label="Tùy chọn tài khoản"
+                    aria-haspopup="menu"
+                    aria-expanded={Boolean(anchor)}
+                    onClick={(e) => setAnchor(e.currentTarget)}
+                    sx={{ ml: compact ? "auto" : 0, width: { xs: 48, md: 32 }, height: { xs: 48, md: 32 } }}
+                >
                     <MoreVertRoundedIcon fontSize="small" />
                 </IconButton>
             </Tooltip>
@@ -320,14 +333,23 @@ export default function DashboardLayout({
                     borderColor: "divider",
                 }}
             >
-                <Toolbar sx={{ width: "100%", p: "12px", gap: 1 }}>
-                    <Typography variant="h6" component="h1" sx={{ flexGrow: 1 }} noWrap>
+                <Toolbar disableGutters sx={{ width: "100%", px: 2, gap: 0.5, minHeight: { xs: 56, sm: 64 } }}>
+                    <Typography variant="h6" component="div" sx={{ flexGrow: 1, minWidth: 0 }} noWrap>
                         Quản lý bãi đỗ xe
                     </Typography>
-                    <IconButton size="small" onClick={toggleMode} aria-label="chuyển chế độ màu">
+                    <IconButton
+                        onClick={toggleMode}
+                        aria-label={mode === "light" ? "Chuyển sang chế độ tối" : "Chuyển sang chế độ sáng"}
+                        sx={{ width: 48, height: 48 }}
+                    >
                         {mode === "light" ? <DarkModeRoundedIcon /> : <LightModeRoundedIcon />}
                     </IconButton>
-                    <IconButton size="small" aria-label="mở menu" onClick={() => setMobileOpen(true)}>
+                    <IconButton
+                        aria-label="Mở menu điều hướng"
+                        aria-expanded={mobileOpen}
+                        onClick={() => setMobileOpen(true)}
+                        sx={{ width: 48, height: 48 }}
+                    >
                         <MenuRoundedIcon />
                     </IconButton>
                 </Toolbar>
@@ -337,6 +359,7 @@ export default function DashboardLayout({
                 component="main"
                 sx={{
                     flexGrow: 1,
+                    minWidth: 0,
                     overflow: "auto",
                     bgcolor: "background.default",
                     minHeight: "100vh",
@@ -346,10 +369,10 @@ export default function DashboardLayout({
                     spacing={2}
                     sx={{
                         alignItems: "center",
-                        mx: 3,
+                        mx: { xs: 2, sm: 3 },
                         pb: 5,
-                        mt: { xs: 8, md: 0 },
-                        "& > *": { width: "100%", maxWidth: 1700 },
+                        mt: { xs: 9, sm: 10, md: 0 },
+                        "& > *": { width: "100%", maxWidth: 1700, minWidth: 0 },
                     }}
                 >
                     <Stack

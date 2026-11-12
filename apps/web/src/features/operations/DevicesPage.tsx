@@ -102,6 +102,7 @@ export function DevicesPage({ canWrite }: { canWrite: boolean }) {
             <QueryState pending={devices.isPending} error={devices.error} retry={devices.refetch} />
             {devices.data && (
                 <DataTable
+                    label="Danh sách thiết bị"
                     rows={devices.data.items}
                     page={page}
                     total={devices.data.total}
@@ -134,14 +135,15 @@ export function DevicesPage({ canWrite }: { canWrite: boolean }) {
                     <Stack spacing={2} sx={{ pt: 1 }}>
                         {device && device.reportedSlots.length > 0 && (
                             <>
-                                <Typography variant="subtitle2">
-                                    Slot thiết bị đang report ({device.reportedSlots.length})
+                                <Typography variant="subtitle2" component="h3">
+                                    Chỗ đỗ do thiết bị báo cáo ({device.reportedSlots.length})
                                 </Typography>
                                 <DataTable
+                                    label="Chỗ đỗ do thiết bị báo cáo"
                                     rows={device.reportedSlots}
                                     columns={[
-                                        { label: "Slot ID", render: (slot) => slot.id },
-                                        { label: "Sensor ID", render: (slot) => slot.sensorId },
+                                        { label: "Mã chỗ đỗ", render: (slot) => slot.id },
+                                        { label: "Mã cảm biến", render: (slot) => slot.sensorId },
                                         {
                                             label: "Trạng thái",
                                             render: (slot) => (
@@ -178,7 +180,7 @@ export function DevicesPage({ canWrite }: { canWrite: boolean }) {
                                     command === "barrier.status") && (
                                     <TextField
                                         select
-                                        label="Barrier"
+                                        label="Thanh chắn"
                                         value={barrier}
                                         onChange={(e) => setBarrier(e.target.value as "ENTRY" | "EXIT")}
                                     >
@@ -187,15 +189,20 @@ export function DevicesPage({ canWrite }: { canWrite: boolean }) {
                                     </TextField>
                                 )}
                                 {command === "vehicle.presence" && (
-                                    <Stack direction={{ xs: "column", sm: "row" }} spacing={1}>
+                                    <Stack
+                                        direction={{ xs: "column", sm: "row" }}
+                                        spacing={1}
+                                        useFlexGap
+                                        sx={{ flexWrap: "wrap" }}
+                                    >
                                         <TextField
-                                            label="Slot ID"
+                                            label="Mã chỗ đỗ"
                                             value={slotId}
                                             onChange={(e) => setSlotId(e.target.value)}
                                         />
                                         <TextField
                                             select
-                                            label="Trạng thái sensor"
+                                            label="Trạng thái cảm biến"
                                             value={occupied ? "occupied" : "free"}
                                             onChange={(e) => setOccupied(e.target.value === "occupied")}
                                         >
@@ -205,9 +212,14 @@ export function DevicesPage({ canWrite }: { canWrite: boolean }) {
                                     </Stack>
                                 )}
                                 {command === "rfid.read" && (
-                                    <Stack direction={{ xs: "column", sm: "row" }} spacing={1}>
+                                    <Stack
+                                        direction={{ xs: "column", sm: "row" }}
+                                        spacing={1}
+                                        useFlexGap
+                                        sx={{ flexWrap: "wrap" }}
+                                    >
                                         <TextField
-                                            label="RFID UID"
+                                            label="Mã thẻ RFID"
                                             value={rfidUid}
                                             onChange={(e) => setRfidUid(e.target.value)}
                                         />
@@ -248,7 +260,12 @@ export function DevicesPage({ canWrite }: { canWrite: boolean }) {
                                             <MenuItem value="full">Hết chỗ</MenuItem>
                                             <MenuItem value="custom">Tùy chọn</MenuItem>
                                         </TextField>
-                                        <Stack direction={{ xs: "column", sm: "row" }} spacing={1}>
+                                        <Stack
+                                            direction={{ xs: "column", sm: "row" }}
+                                            spacing={1}
+                                            useFlexGap
+                                            sx={{ flexWrap: "wrap" }}
+                                        >
                                             <TextField
                                                 label="Dòng 1 (tối đa 16 ký tự)"
                                                 value={lcdLine1}
@@ -273,7 +290,7 @@ export function DevicesPage({ canWrite }: { canWrite: boolean }) {
                                 {command === "buzzer.beep" && (
                                     <TextField
                                         type="number"
-                                        label="Số lần beep"
+                                        label="Số lần phát âm báo"
                                         value={beepCount}
                                         slotProps={{ htmlInput: { min: 1, max: 10 } }}
                                         onChange={(e) =>
@@ -316,8 +333,11 @@ export function DevicesPage({ canWrite }: { canWrite: boolean }) {
                         <QueryState pending={history.isPending} error={history.error} retry={history.refetch} />
                         {history.data && (
                             <>
-                                <Typography variant="subtitle2">Lịch sử lệnh</Typography>
+                                <Typography variant="subtitle2" component="h3">
+                                    Lịch sử lệnh
+                                </Typography>
                                 <DataTable
+                                    label="Lịch sử lệnh thiết bị"
                                     rows={history.data.commands}
                                     columns={[
                                         {
@@ -329,8 +349,11 @@ export function DevicesPage({ canWrite }: { canWrite: boolean }) {
                                         { label: "Hết hạn", render: (h) => dateTime(h.expiresAt) },
                                     ]}
                                 />
-                                <Typography variant="subtitle2">Sự kiện và dữ liệu cảm biến gần đây</Typography>
+                                <Typography variant="subtitle2" component="h3">
+                                    Sự kiện và dữ liệu cảm biến gần đây
+                                </Typography>
                                 <DataTable
+                                    label="Sự kiện và dữ liệu cảm biến gần đây"
                                     rows={history.data.events}
                                     columns={[
                                         {
@@ -348,7 +371,11 @@ export function DevicesPage({ canWrite }: { canWrite: boolean }) {
                                         {
                                             label: "Dữ liệu kỹ thuật",
                                             render: (e) => (
-                                                <Typography variant="caption" component="code">
+                                                <Typography
+                                                    variant="caption"
+                                                    component="code"
+                                                    sx={{ overflowWrap: "anywhere" }}
+                                                >
                                                     {JSON.stringify(e.payload)}
                                                 </Typography>
                                             ),
@@ -359,12 +386,15 @@ export function DevicesPage({ canWrite }: { canWrite: boolean }) {
                         )}
                         {device?.metadata !== undefined && device?.metadata !== null && (
                             <>
-                                <Typography variant="subtitle2">Trạng thái realtime</Typography>
+                                <Typography variant="subtitle2" component="h3">
+                                    Trạng thái thời gian thực
+                                </Typography>
                                 <Typography
                                     component="code"
                                     variant="caption"
                                     sx={{
                                         whiteSpace: "pre-wrap",
+                                        overflowWrap: "anywhere",
                                         m: 0,
                                         p: 1,
                                         fontFamily: "monospace, Courier New",
@@ -392,7 +422,7 @@ export function DevicesPage({ canWrite }: { canWrite: boolean }) {
                 <DialogActions>
                     <Button onClick={() => setConfirm(false)}>Hủy</Button>
                     <Button disabled={send.isPending} onClick={() => send.mutate()}>
-                        Xác nhận
+                        {send.isPending ? "Đang gửi lệnh…" : "Xác nhận"}
                     </Button>
                 </DialogActions>
             </Dialog>
