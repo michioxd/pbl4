@@ -155,7 +155,7 @@ export declare const gatesRouter: import("@trpc/server").TRPCBuiltRouter<{
                 metadata?: Record<string, unknown> | undefined;
             } | null;
             status: {
-                status: "online" | "unknown" | "offline";
+                status: "unknown" | "online" | "offline";
                 lastSeenAt?: string | undefined;
             };
         };

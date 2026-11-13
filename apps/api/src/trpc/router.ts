@@ -9,6 +9,7 @@ import { devicesRouter } from "../modules/devices/router.ts";
 import { analyticsRouter } from "../modules/analytics/router.ts";
 import { settingsRouter } from "../modules/settings/router.ts";
 import { adminRouter } from "../modules/admin/router.ts";
+import { customerRouter } from "../modules/customer/router.ts";
 
 export const appRouter = router({
     auth: authRouter,
@@ -21,6 +22,7 @@ export const appRouter = router({
     analytics: analyticsRouter,
     settings: settingsRouter,
     admin: adminRouter,
+    customer: customerRouter,
 });
 
 export type AppRouter = typeof appRouter;

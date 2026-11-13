@@ -28,8 +28,19 @@ export const adminProcedure = protectedProcedure.use(({ ctx, next }) => {
     if (ctx.user.role !== "ADMIN") throw new TRPCError({ code: "FORBIDDEN", message: "Không có quyền truy cập" });
     return next({ ctx });
 });
+// Allow-lists: a role added later gets no staff access until it is listed here.
+export const staffProcedure = protectedProcedure.use(({ ctx, next }) => {
+    if (ctx.user.role !== "ADMIN" && ctx.user.role !== "OPERATOR" && ctx.user.role !== "VIEWER")
+        throw new TRPCError({ code: "FORBIDDEN", message: "Không có quyền truy cập" });
+    return next({ ctx });
+});
 export const operatorProcedure = protectedProcedure.use(({ ctx, next }) => {
-    if (ctx.user.role === "VIEWER")
+    if (ctx.user.role !== "ADMIN" && ctx.user.role !== "OPERATOR")
         throw new TRPCError({ code: "FORBIDDEN", message: "Không có quyền thực hiện thao tác này" });
+    return next({ ctx });
+});
+export const customerProcedure = protectedProcedure.use(({ ctx, next }) => {
+    if (ctx.user.role !== "CUSTOMER")
+        throw new TRPCError({ code: "FORBIDDEN", message: "Chức năng này chỉ dành cho khách hàng" });
     return next({ ctx });
 });

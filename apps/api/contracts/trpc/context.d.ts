@@ -8,12 +8,13 @@ export interface AuthUser {
     id: string;
     username: string;
     fullName: string;
-    role: "ADMIN" | "OPERATOR" | "VIEWER";
+    role: "ADMIN" | "OPERATOR" | "VIEWER" | "CUSTOMER";
 }
 export interface Context {
     db: typeof db;
     user: AuthUser | null;
     sessionHash: string | null;
+    clientIp?: string;
     req: Request;
     resHeaders: Headers;
 }

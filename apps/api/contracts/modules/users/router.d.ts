@@ -27,7 +27,7 @@ export declare const usersRouter: import("@trpc/server").TRPCBuiltRouter<{
                 username: string;
                 fullName: string;
                 email: string | null;
-                role: "ADMIN" | "OPERATOR" | "VIEWER";
+                role: "ADMIN" | "OPERATOR" | "VIEWER" | "CUSTOMER";
                 isActive: boolean;
                 createdAt: Date;
             }[];
@@ -37,7 +37,7 @@ export declare const usersRouter: import("@trpc/server").TRPCBuiltRouter<{
     }>;
     saveUser: import("@trpc/server").TRPCMutationProcedure<{
         input: {
-            role: "ADMIN" | "OPERATOR" | "VIEWER";
+            role: "ADMIN" | "OPERATOR" | "VIEWER" | "CUSTOMER";
             username: string;
             fullName: string;
             id?: string | undefined;

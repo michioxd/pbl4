@@ -1,10 +1,10 @@
 import { z } from "zod";
 import { TRPCError } from "@trpc/server";
 import { eq, ilike, count, desc, and } from "drizzle-orm";
-import { router, protectedProcedure, operatorProcedure } from "../../trpc/trpc.ts";
+import { router, staffProcedure, operatorProcedure } from "../../trpc/trpc.ts";
 import { vehicles, rfidTags } from "../../db/schema/index.ts";
 
-function normalizePlate(plate: string): string {
+export function normalizePlate(plate: string): string {
     return plate
         .toUpperCase()
         .replace(/[\s.\-]/g, "")
@@ -14,7 +14,7 @@ function normalizePlate(plate: string): string {
 import { audit } from "../audit.ts";
 
 export const vehiclesRouter = router({
-    list: protectedProcedure
+    list: staffProcedure
         .input(
             z.object({
                 search: z.string().optional(),
@@ -35,7 +35,7 @@ export const vehiclesRouter = router({
             return { items, total: Number(totals[0]?.total ?? 0) };
         }),
 
-    get: protectedProcedure.input(z.object({ id: z.string().uuid() })).query(async ({ ctx, input }) => {
+    get: staffProcedure.input(z.object({ id: z.string().uuid() })).query(async ({ ctx, input }) => {
         const [vehicle] = await ctx.db.select().from(vehicles).where(eq(vehicles.id, input.id)).limit(1);
         if (!vehicle) return null;
         const tags = await ctx.db.select().from(rfidTags).where(eq(rfidTags.vehicleId, input.id));

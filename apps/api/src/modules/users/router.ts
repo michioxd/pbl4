@@ -45,7 +45,7 @@ export const usersRouter = router({
                 username: z.string().min(3).max(64),
                 fullName: z.string().min(1).max(128),
                 email: z.string().email().optional(),
-                role: z.enum(["ADMIN", "OPERATOR", "VIEWER"]),
+                role: z.enum(["ADMIN", "OPERATOR", "VIEWER", "CUSTOMER"]),
                 password: z.string().min(8).optional(),
                 isActive: z.boolean().default(true),
             }),
@@ -54,6 +54,13 @@ export const usersRouter = router({
             if (input.id) {
                 if (input.id === ctx.user.id && (!input.isActive || input.role !== "ADMIN"))
                     throw new TRPCError({ code: "BAD_REQUEST", message: "Không thể tự thu hồi quyền quản trị" });
+                const [current] = await ctx.db.select({ role: users.role }).from(users).where(eq(users.id, input.id));
+                if (!current) throw new TRPCError({ code: "NOT_FOUND", message: "Không tìm thấy người dùng" });
+                if ((current.role === "CUSTOMER") !== (input.role === "CUSTOMER"))
+                    throw new TRPCError({
+                        code: "BAD_REQUEST",
+                        message: "Không thể chuyển đổi giữa tài khoản khách hàng và nhân viên",
+                    });
                 const [row] = await ctx.db
                     .update(users)
                     .set({
@@ -70,6 +77,8 @@ export const usersRouter = router({
                 await audit(ctx, "user.update", "user", row.id);
                 return row;
             }
+            if (input.role === "CUSTOMER")
+                throw new TRPCError({ code: "BAD_REQUEST", message: "Tài khoản khách hàng do khách tự đăng ký" });
             if (!input.password)
                 throw new TRPCError({ code: "BAD_REQUEST", message: "Mật khẩu bắt buộc khi tạo người dùng" });
             const [existing] = await ctx.db

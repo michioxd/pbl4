@@ -1,4 +1,4 @@
-import { and, desc, eq, or, sql } from "drizzle-orm";
+import { and, desc, eq, isNull, or, sql } from "drizzle-orm";
 import { TRPCError } from "@trpc/server";
 import { db, type DB } from "../../db/client.ts";
 import {
@@ -20,6 +20,7 @@ import { deviceGateway } from "../../integrations/devices/gateway.ts";
 import { resolvePlateDetection, type ResolvedPlateEvidence } from "../../integrations/ai/provider.ts";
 import { calculateFeeVnd, type PricingSnapshot } from "./pricing.ts";
 import { publishRfidProcess } from "./rfid-events.ts";
+import { chargeSessionFromWallet, customerOwnerOf } from "../customer/wallet.ts";
 
 export const normalizePlate = (plate: string) => plate.toUpperCase().replace(/[^\p{L}\p{N}]/gu, "");
 export const validVietnamesePlate = (plate: string) => /^[1-9]\d[A-Z]{1,2}\d{4,5}$/.test(normalizePlate(plate));
@@ -190,6 +191,121 @@ export interface HandleRfidScanResult {
     awaitingPayment?: boolean;
 }
 
+/**
+ * Runs inside the scan transaction. A short wallet keeps the barrier closed and leaves the session
+ * AWAITING_PAYMENT (returned, not thrown, so it is committed); the fee is fixed by that first attempt.
+ * After a top-up or a counter payment, scanning again completes the exit.
+ */
+async function exitCustomerVehicle({
+    dbClient,
+    input,
+    gateId,
+    sessionId,
+    capture,
+    rawPlate,
+    upperUid,
+    member,
+    snapshotUrl,
+    displayBox,
+}: {
+    dbClient: DB;
+    input: HandleRfidScanInput;
+    gateId: string;
+    sessionId: string;
+    capture: ResolvedPlateEvidence["detection"];
+    rawPlate: string;
+    upperUid: string;
+    member: boolean;
+    snapshotUrl: string | null;
+    displayBox: ReturnType<typeof normalizeDetectorBox> | null;
+}): Promise<HandleRfidScanResult> {
+    const [session] = await dbClient.select().from(parkingSessions).where(eq(parkingSessions.id, sessionId)).for("update");
+    if (!session || session.status === "COMPLETED" || session.status === "CANCELLED")
+        throw new TRPCError({ code: "CONFLICT", message: "Phiên đỗ xe đã kết thúc" });
+    const [camera] = await dbClient
+        .select({ id: cameras.id })
+        .from(cameras)
+        .where(and(eq(cameras.gateId, gateId), eq(cameras.isActive, true)))
+        .limit(1);
+    const [evidence] = await dbClient
+        .insert(plateDetections)
+        .values({
+            externalEventId: capture.eventId,
+            cameraId: camera?.id,
+            gateId,
+            plateNumber: rawPlate,
+            confidence: String(capture.confidence ?? 0),
+            boundingBox: displayBox,
+            snapshotUrl,
+            capturedAt: new Date(capture.timestamp),
+        })
+        .onConflictDoUpdate({ target: plateDetections.externalEventId, set: { plateNumber: rawPlate, snapshotUrl, boundingBox: displayBox } })
+        .returning({ id: plateDetections.id });
+
+    const exitTime = session.exitTime ?? new Date();
+    const durationMinutes = Math.max(0, Math.ceil((exitTime.getTime() - session.entryTime.getTime()) / 60000));
+    const snapshot = session.pricingSnapshot as PricingSnapshot | null;
+    if (!snapshot) throw new TRPCError({ code: "BAD_REQUEST", message: "Phiên đỗ xe không có bảng giá" });
+    const feeVnd =
+        session.exitTime && session.finalFeeVnd !== null ? session.finalFeeVnd : calculateFeeVnd(snapshot, durationMinutes);
+    const formattedFee = `${feeVnd.toLocaleString("vi-VN")} VND`;
+    const details = {
+        exitTime,
+        exitGateId: gateId,
+        exitDetectionId: evidence?.id ?? session.exitDetectionId,
+        calculatedFeeVnd: feeVnd,
+        finalFeeVnd: feeVnd,
+        updatedAt: new Date(),
+    };
+    const actor = { id: input.userId ?? null, username: input.userId ? "operator" : "system-rfid" };
+    const report = {
+        gateId,
+        direction: "EXIT" as const,
+        uid: upperUid,
+        member,
+        plate: rawPlate,
+        entryPlate: session.licensePlate,
+        feeVnd,
+        durationMinutes,
+        snapshotUrl,
+        boundingBox: displayBox,
+    };
+
+    const charge = await chargeSessionFromWallet(dbClient, session, feeVnd, actor);
+    if (charge.outcome !== "PAID") {
+        await dbClient
+            .update(parkingSessions)
+            .set({ ...details, status: "AWAITING_PAYMENT" })
+            .where(eq(parkingSessions.id, session.id));
+        const message = `Khách đăng ký ${rawPlate}: số dư ví không đủ ${formattedFee}. Thu tại quầy (trang Phiên đỗ xe) hoặc chờ khách nạp ví, rồi quẹt lại thẻ.`;
+        await sendLcdMessage(dbClient, input.deviceId, gateId, "SO DU KHONG DU", formattedFee, "EXIT");
+        // No sessionId: the gate panel's "confirm visitor payment" button only serves ticket visitors.
+        publishRfidProcess({ ...report, accepted: false, awaitingPayment: true, message, occurredAt: new Date().toISOString() });
+        return { sessionId: session.id, direction: "EXIT", member, plate: rawPlate, entryPlate: session.licensePlate, feeVnd, durationMinutes, message, awaitingPayment: true };
+    }
+
+    // The barrier must open before the exit is committed; a failure rolls back the wallet charge too.
+    await openBarrier(dbClient, input.deviceId, gateId, "EXIT", capture.eventId);
+    await dbClient.update(parkingSessions).set({ ...details, status: "COMPLETED" }).where(eq(parkingSessions.id, session.id));
+    if (session.spaceId)
+        await dbClient
+            .update(parkingSpaces)
+            .set({ status: "AVAILABLE", updatedAt: new Date() })
+            .where(eq(parkingSpaces.id, session.spaceId));
+    await dbClient.insert(auditLogs).values({
+        actorId: actor.id,
+        actorUsername: actor.username,
+        action: "SESSION_COMPLETED",
+        resourceType: "parking_session",
+        resourceId: session.id,
+        reason: `RFID Customer Exit (${feeVnd} VND)`,
+    });
+    await sendLcdMessage(dbClient, input.deviceId, gateId, "DA TRU VI:", formattedFee, "EXIT");
+    const message = `Khách đăng ký - Đã trừ ví ${formattedFee} (${durationMinutes} phút)`;
+    publishRfidProcess({ ...report, accepted: true, message, occurredAt: new Date().toISOString() });
+    return { sessionId: session.id, direction: "EXIT", member, plate: rawPlate, entryPlate: session.licensePlate, feeVnd, durationMinutes, message };
+}
+
 export async function handleRfidScan(input: HandleRfidScanInput): Promise<HandleRfidScanResult> {
     return (input.dbClient ?? db).transaction(async (tx) => {
         // Serialize admission/card reuse and capacity checks across API instances.
@@ -315,8 +431,18 @@ async function processRfidScan(input: HandleRfidScanInput): Promise<HandleRfidSc
     }
 
     const [registeredVehicle] = await dbClient.select().from(vehicles)
-        .where(eq(vehicles.normalizedPlate, normalizedPlate)).limit(1);
-    if (registeredVehicle && (!member || member.id !== registeredVehicle.id)) {
+        .where(and(eq(vehicles.normalizedPlate, normalizedPlate), isNull(vehicles.ownerRemovedAt))).limit(1);
+    // A customer's self-registered vehicle without its own tag may use any card not bound to another vehicle;
+    // once the vehicle has a tag, that tag is required like any other registered vehicle.
+    const [registeredTag] = registeredVehicle
+        ? await dbClient.select({ id: rfidTags.id }).from(rfidTags).where(eq(rfidTags.vehicleId, registeredVehicle.id)).limit(1)
+        : [];
+    const customerVehicle =
+        registeredVehicle && !member && !tag && !input.visitorButton && !registeredTag &&
+        registeredVehicle.status === "ACTIVE" && (await customerOwnerOf(dbClient, registeredVehicle.id))
+            ? registeredVehicle
+            : null;
+    if (registeredVehicle && !customerVehicle && (!member || member.id !== registeredVehicle.id)) {
         await sendLcdMessage(dbClient, input.deviceId, gateId, "THE KHONG KHOP", "VUI LONG DOI THE", direction);
         throw new TRPCError({ code: "BAD_REQUEST", message: "Xe đã đăng ký: vui lòng quẹt đúng thẻ của xe" });
     }
@@ -383,7 +509,9 @@ async function processRfidScan(input: HandleRfidScanInput): Promise<HandleRfidSc
         }
 
         // Check parking capacity
-        const vehicleType = member?.vehicleType ?? "CAR";
+        const entryVehicle = member ?? customerVehicle;
+        const entryOwner = await customerOwnerOf(dbClient, entryVehicle?.id ?? null);
+        const vehicleType = entryVehicle?.vehicleType ?? "CAR";
         const [availableSpace] = await dbClient
             .select({ space: parkingSpaces })
             .from(parkingSpaces)
@@ -460,7 +588,7 @@ async function processRfidScan(input: HandleRfidScanInput): Promise<HandleRfidSc
                 .insert(parkingSessions)
                 .values({
                     lotId: gate.lotId,
-                    vehicleId: member?.id ?? null,
+                    vehicleId: entryVehicle?.id ?? null,
                     licensePlate: rawPlate,
                     vehicleType,
                     entryGateId: gateId,
@@ -469,7 +597,7 @@ async function processRfidScan(input: HandleRfidScanInput): Promise<HandleRfidSc
                     pricingRuleId: rule.id,
                     pricingSnapshot: snapshotOf(rule),
                     calculatedFeeVnd: 0,
-                    finalFeeVnd: member ? 0 : null,
+                    finalFeeVnd: member && !entryOwner ? 0 : null,
                     notes: input.visitorButton ? "VISITOR_BUTTON" : `RFID:${upperUid}`,
                     createdBy: input.userId ?? null,
                 })
@@ -499,9 +627,11 @@ async function processRfidScan(input: HandleRfidScanInput): Promise<HandleRfidSc
         );
         await openBarrier(dbClient, input.deviceId, gateId, "ENTRY", sessionResult!.id);
 
-        const successMessage = member
-            ? "Thành viên - Đã xác nhận xe vào (Miễn phí)"
-            : "Khách vãng lai - Đã ghi nhận xe vào bãi";
+        const successMessage = entryOwner
+            ? "Khách đăng ký - Đã ghi nhận xe vào bãi (phí trừ vào ví khi ra)"
+            : member
+              ? "Thành viên - Đã xác nhận xe vào (Miễn phí)"
+              : "Khách vãng lai - Đã ghi nhận xe vào bãi";
 
         publishRfidProcess({
             gateId,
@@ -632,6 +762,22 @@ async function processRfidScan(input: HandleRfidScanInput): Promise<HandleRfidSc
             throw new TRPCError({
                 code: "BAD_REQUEST",
                 message: `Biển số xe không khớp với lúc vào (${activeSession.licensePlate})`,
+            });
+        }
+
+        // A registered customer's vehicle pays from the wallet, even when it also has an RFID tag.
+        if (await customerOwnerOf(dbClient, activeSession.vehicleId)) {
+            return exitCustomerVehicle({
+                dbClient,
+                input,
+                gateId,
+                sessionId: activeSession.id,
+                capture,
+                rawPlate,
+                upperUid,
+                member: Boolean(member),
+                snapshotUrl,
+                displayBox,
             });
         }
 

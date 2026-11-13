@@ -132,6 +132,40 @@ export declare const vehicles: import("drizzle-orm/pg-core").PgTableWithColumns<
         }, {}, {
             length: 128;
         }>;
+        ownerUserId: import("drizzle-orm/pg-core").PgColumn<{
+            name: "owner_user_id";
+            tableName: "vehicles";
+            dataType: "string";
+            columnType: "PgUUID";
+            data: string;
+            driverParam: string;
+            notNull: false;
+            hasDefault: false;
+            isPrimaryKey: false;
+            isAutoincrement: false;
+            hasRuntimeDefault: false;
+            enumValues: undefined;
+            baseColumn: never;
+            identity: undefined;
+            generated: undefined;
+        }, {}, {}>;
+        ownerRemovedAt: import("drizzle-orm/pg-core").PgColumn<{
+            name: "owner_removed_at";
+            tableName: "vehicles";
+            dataType: "date";
+            columnType: "PgTimestamp";
+            data: Date;
+            driverParam: string;
+            notNull: false;
+            hasDefault: false;
+            isPrimaryKey: false;
+            isAutoincrement: false;
+            hasRuntimeDefault: false;
+            enumValues: undefined;
+            baseColumn: never;
+            identity: undefined;
+            generated: undefined;
+        }, {}, {}>;
         notes: import("drizzle-orm/pg-core").PgColumn<{
             name: "notes";
             tableName: "vehicles";

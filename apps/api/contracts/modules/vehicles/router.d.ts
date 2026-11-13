@@ -1,4 +1,5 @@
 import { z } from "zod";
+export declare function normalizePlate(plate: string): string;
 export declare const vehiclesRouter: import("@trpc/server").TRPCBuiltRouter<{
     ctx: import("../../trpc/context.ts").Context;
     meta: object;
@@ -30,6 +31,8 @@ export declare const vehiclesRouter: import("@trpc/server").TRPCBuiltRouter<{
                 ownerName: string | null;
                 ownerPhone: string | null;
                 ownerEmail: string | null;
+                ownerUserId: string | null;
+                ownerRemovedAt: Date | null;
                 notes: string | null;
                 status: "ACTIVE" | "INACTIVE" | "BLACKLISTED";
                 createdAt: Date;
@@ -58,6 +61,8 @@ export declare const vehiclesRouter: import("@trpc/server").TRPCBuiltRouter<{
             ownerName: string | null;
             ownerPhone: string | null;
             ownerEmail: string | null;
+            ownerUserId: string | null;
+            ownerRemovedAt: Date | null;
             notes: string | null;
             status: "ACTIVE" | "INACTIVE" | "BLACKLISTED";
             createdAt: Date;

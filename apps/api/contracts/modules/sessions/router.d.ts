@@ -63,7 +63,7 @@ export declare const sessionsRouter: import("@trpc/server").TRPCBuiltRouter<{
                 sessionId: string;
                 idempotencyKey: string | null;
                 amountVnd: number;
-                method: "CASH" | "CARD" | "TRANSFER" | "SIMULATED";
+                method: "CASH" | "CARD" | "TRANSFER" | "SIMULATED" | "WALLET";
                 status: "PAID" | "PENDING" | "FAILED" | "REFUNDED";
                 providerRef: string | null;
                 processedBy: string | null;
@@ -183,6 +183,7 @@ export declare const sessionsRouter: import("@trpc/server").TRPCBuiltRouter<{
         output: {
             feeVnd: number;
             durationMinutes: number;
+            walletCharged: boolean;
         };
         meta: object;
     }>;
