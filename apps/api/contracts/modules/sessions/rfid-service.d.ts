@@ -1,4 +1,5 @@
 import { type DB } from "../../db/client.ts";
+import type { DetectorWireEvent } from "../../integrations/ai/detector-ws.ts";
 export declare const normalizePlate: (plate: string) => string;
 export declare const validVietnamesePlate: (plate: string) => boolean;
 export declare const normalizeDetectorBox: (event: {
@@ -26,6 +27,7 @@ export interface HandleRfidScanInput {
     gateId?: string;
     dbClient?: DB;
     userId?: string;
+    detection?: DetectorWireEvent;
 }
 export interface HandleRfidScanResult {
     sessionId: string;
@@ -36,5 +38,6 @@ export interface HandleRfidScanResult {
     feeVnd: number | null;
     durationMinutes?: number | null;
     message: string;
+    awaitingPayment?: boolean;
 }
 export declare function handleRfidScan(input: HandleRfidScanInput): Promise<HandleRfidScanResult>;

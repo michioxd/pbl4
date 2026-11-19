@@ -1,18 +1,18 @@
 import { z } from "zod";
 export declare const paymentRequestSchema: z.ZodObject<{
-    sessionId: z.ZodString;
+    sessionId: z.ZodOptional<z.ZodString>;
     amountVnd: z.ZodNumber;
     idempotencyKey: z.ZodString;
     description: z.ZodOptional<z.ZodString>;
 }, "strip", z.ZodTypeAny, {
-    sessionId: string;
     idempotencyKey: string;
     amountVnd: number;
+    sessionId?: string | undefined;
     description?: string | undefined;
 }, {
-    sessionId: string;
     idempotencyKey: string;
     amountVnd: number;
+    sessionId?: string | undefined;
     description?: string | undefined;
 }>;
 export declare const paymentResultSchema: z.ZodObject<{

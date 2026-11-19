@@ -12,6 +12,7 @@ const env = (key: string): string | undefined =>
 const ADMIN_ID = "00000000-0000-0000-0000-000000000001";
 const OPERATOR_ID = "00000000-0000-0000-0000-000000000002";
 const SUS_ID = "00000000-0000-0000-0000-000000000003";
+const CUSTOMER_ID = "00000000-0000-0000-0000-000000000004";
 const LOT_ID = "10000000-0000-0000-0000-000000000001";
 const ZONE_A_ID = "20000000-0000-0000-0000-000000000001";
 const ZONE_B_ID = "20000000-0000-0000-0000-000000000002";
@@ -30,6 +31,7 @@ const SLOT_B2_ID = "60000000-0000-0000-0002-000000000002";
 
 const adminPassword = env("SEED_ADMIN_PASSWORD") || "admin12345678";
 const operatorPassword = env("SEED_OPERATOR_PASSWORD") || "operator123456";
+const customerPassword = env("SEED_CUSTOMER_PASSWORD") || "customer123456";
 
 console.log("Synchronizing real system configuration (4 slots, no mock data)...");
 
@@ -81,7 +83,7 @@ await db.transaction(async (tx) => {
           AND id NOT IN (SELECT space_id FROM parking_sessions WHERE space_id IS NOT NULL AND status NOT IN ('COMPLETED', 'CANCELLED'))
     `);
 
-    // 2. Tài khoản vận hành hệ thống
+    // 2. Tài khoản vận hành hệ thống & Khách hàng mẫu
     await tx.execute(sql`
         INSERT INTO users (id, username, password_hash, full_name, email, role) VALUES
           (${ADMIN_ID}, 'admin', ${await bcrypt.hash(adminPassword, 12)}, 'Quản trị viên', null, 'ADMIN'),
@@ -89,6 +91,18 @@ await db.transaction(async (tx) => {
           (${SUS_ID}, 'sus', ${await bcrypt.hash("hehe", 10)}, 'Sus (Quản trị viên)', null, 'ADMIN')
         ON CONFLICT (username) DO UPDATE SET password_hash = EXCLUDED.password_hash
     `);
+    const createdCustomer = await tx.execute(sql`
+        INSERT INTO users (id, username, password_hash, full_name, email, phone, role, balance_vnd) VALUES
+          (${CUSTOMER_ID}, 'customer', ${await bcrypt.hash(customerPassword, 12)}, 'Khách hàng mẫu', 'customer@parking.local', '0934567890', 'CUSTOMER', 200000)
+        ON CONFLICT (username) DO NOTHING RETURNING id
+    `);
+    if (createdCustomer.length) {
+        await tx.execute(sql`
+            INSERT INTO wallet_transactions (user_id, type, amount_vnd, balance_after_vnd, provider_ref, idempotency_key) VALUES
+              (${CUSTOMER_ID}, 'TOPUP', 200000, 200000, 'SEED-TOPUP', 'seed-initial-topup')
+            ON CONFLICT DO NOTHING
+        `);
+    }
 
     // 3. Bãi đỗ xe thực tế (4 slot)
     await tx.execute(sql`

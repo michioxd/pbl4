@@ -27,13 +27,14 @@ export declare const publicProcedure: import("@trpc/server").TRPCProcedureBuilde
     code: import("@trpc/server").TRPC_ERROR_CODE_NUMBER;
 }>;
 export declare const protectedProcedure: import("@trpc/server").TRPCProcedureBuilder<Context, object, {
-    user: import("./context.ts").SessionUser;
+    user: import("./context.ts").AuthUser;
     req: Request;
     resHeaders: Headers;
     db: import("drizzle-orm/postgres-js").PostgresJsDatabase<typeof import("../db/schema/index.ts")> & {
         $client: import("postgres").Sql<{}>;
     };
     sessionHash: string | null;
+    clientIp: string | undefined;
 }, import("@trpc/server").TRPCUnsetMarker, import("@trpc/server").TRPCUnsetMarker, import("@trpc/server").TRPCUnsetMarker, import("@trpc/server").TRPCUnsetMarker, false, {
     message: string;
     data: {
@@ -46,13 +47,34 @@ export declare const protectedProcedure: import("@trpc/server").TRPCProcedureBui
     code: import("@trpc/server").TRPC_ERROR_CODE_NUMBER;
 }>;
 export declare const adminProcedure: import("@trpc/server").TRPCProcedureBuilder<Context, object, {
-    user: import("./context.ts").SessionUser;
+    user: import("./context.ts").AuthUser;
     req: Request;
     resHeaders: Headers;
     db: import("drizzle-orm/postgres-js").PostgresJsDatabase<typeof import("../db/schema/index.ts")> & {
         $client: import("postgres").Sql<{}>;
     };
     sessionHash: string | null;
+    clientIp: string | undefined;
+}, import("@trpc/server").TRPCUnsetMarker, import("@trpc/server").TRPCUnsetMarker, import("@trpc/server").TRPCUnsetMarker, import("@trpc/server").TRPCUnsetMarker, false, {
+    message: string;
+    data: {
+        stack: undefined;
+        zodError: import("zod").typeToFlattenedError<any, string> | null;
+        code: import("@trpc/server").TRPC_ERROR_CODE_KEY;
+        httpStatus: number;
+        path?: string;
+    };
+    code: import("@trpc/server").TRPC_ERROR_CODE_NUMBER;
+}>;
+export declare const staffProcedure: import("@trpc/server").TRPCProcedureBuilder<Context, object, {
+    user: import("./context.ts").AuthUser;
+    req: Request;
+    resHeaders: Headers;
+    db: import("drizzle-orm/postgres-js").PostgresJsDatabase<typeof import("../db/schema/index.ts")> & {
+        $client: import("postgres").Sql<{}>;
+    };
+    sessionHash: string | null;
+    clientIp: string | undefined;
 }, import("@trpc/server").TRPCUnsetMarker, import("@trpc/server").TRPCUnsetMarker, import("@trpc/server").TRPCUnsetMarker, import("@trpc/server").TRPCUnsetMarker, false, {
     message: string;
     data: {
@@ -65,13 +87,34 @@ export declare const adminProcedure: import("@trpc/server").TRPCProcedureBuilder
     code: import("@trpc/server").TRPC_ERROR_CODE_NUMBER;
 }>;
 export declare const operatorProcedure: import("@trpc/server").TRPCProcedureBuilder<Context, object, {
-    user: import("./context.ts").SessionUser;
+    user: import("./context.ts").AuthUser;
     req: Request;
     resHeaders: Headers;
     db: import("drizzle-orm/postgres-js").PostgresJsDatabase<typeof import("../db/schema/index.ts")> & {
         $client: import("postgres").Sql<{}>;
     };
     sessionHash: string | null;
+    clientIp: string | undefined;
+}, import("@trpc/server").TRPCUnsetMarker, import("@trpc/server").TRPCUnsetMarker, import("@trpc/server").TRPCUnsetMarker, import("@trpc/server").TRPCUnsetMarker, false, {
+    message: string;
+    data: {
+        stack: undefined;
+        zodError: import("zod").typeToFlattenedError<any, string> | null;
+        code: import("@trpc/server").TRPC_ERROR_CODE_KEY;
+        httpStatus: number;
+        path?: string;
+    };
+    code: import("@trpc/server").TRPC_ERROR_CODE_NUMBER;
+}>;
+export declare const customerProcedure: import("@trpc/server").TRPCProcedureBuilder<Context, object, {
+    user: import("./context.ts").AuthUser;
+    req: Request;
+    resHeaders: Headers;
+    db: import("drizzle-orm/postgres-js").PostgresJsDatabase<typeof import("../db/schema/index.ts")> & {
+        $client: import("postgres").Sql<{}>;
+    };
+    sessionHash: string | null;
+    clientIp: string | undefined;
 }, import("@trpc/server").TRPCUnsetMarker, import("@trpc/server").TRPCUnsetMarker, import("@trpc/server").TRPCUnsetMarker, import("@trpc/server").TRPCUnsetMarker, false, {
     message: string;
     data: {

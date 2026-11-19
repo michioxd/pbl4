@@ -1,4 +1,4 @@
-import { and, asc, desc, eq, gte, ilike, inArray, or, sql } from "drizzle-orm";
+import { and, asc, desc, eq, gte, ilike, inArray, isNull, or, sql } from "drizzle-orm";
 import { db } from "../../db/client.ts";
 import {
     auditLogs,
@@ -14,10 +14,12 @@ import {
     plateDetections,
     pricingRules,
     rfidTags,
+    systemSettings,
     vehicles,
 } from "../../db/schema/index.ts";
 import { calculateFeeVnd, type PricingSnapshot } from "../../modules/sessions/pricing.ts";
 import { publishRfidProcess } from "../../modules/sessions/rfid-events.ts";
+import { chargeSessionFromWallet, customerOwnerOf } from "../../modules/customer/wallet.ts";
 import { config } from "../../config.ts";
 import { publishDeviceRealtimeUpdate } from "./gateway.ts";
 import { mqttBroker } from "./mqtt-broker.ts";
@@ -47,10 +49,71 @@ export interface SlotSensorState {
     slotIndex: number; // 1..4
     spaceId: string | null;
     code: string;
+    pin?: number;
+    sensorModel?: string;
+    pending?: boolean;
+    ratio?: number;
     samples: number[]; // cửa sổ trượt 5 mẫu gần nhất (0 hoặc 1)
     average: number; // giá trị trung bình [0..1]
     occupied: boolean; // trạng thái thực tế sau khi lấy trung bình
     lastChangedAt: string | null;
+}
+
+export const FLYING_FISH_SLOT_PINS = [32, 33, 34, 35] as const;
+
+/**
+ * Mô phỏng bộ lọc chống nhiễu 2 tầng MH-Sensor-Series (Flying Fish) giống firmware ESP32:
+ * - Lấy mẫu mỗi 50ms, cửa sổ trượt 20 mẫu (1.0s), hysteresis >= 75% có xe / <= 25% trống.
+ * - Dwell-Time bất đối xứng: phải giữ ổn định >= occupyDwellMs (2500ms) mới xác nhận CÓ XE,
+ *   nhằm loại bỏ hoàn toàn nhiễu khi người đi bộ lướt qua cảm biến.
+ */
+export function simulateFlyingFishFilter(
+    samples50ms: boolean[],
+    occupyDwellMs = 2500,
+    freeDwellMs = 2000,
+) {
+    const WINDOW_SIZE = 20;
+    const SAMPLE_MS = 50;
+    const windowBuf: number[] = [];
+    let sum = 0;
+    let smoothed = false;
+    let pendingState = false;
+    let occupied = false;
+    let candidateSinceMs = 0;
+    let ratio = 0;
+    const transitions: Array<{ timeMs: number; occupied: boolean }> = [];
+
+    for (let i = 0; i < samples50ms.length; i++) {
+        const nowMs = i * SAMPLE_MS;
+        const val = samples50ms[i] ? 1 : 0;
+        if (windowBuf.length === WINDOW_SIZE) {
+            sum -= windowBuf.shift()!;
+        }
+        windowBuf.push(val);
+        sum += val;
+        ratio = Number((sum / windowBuf.length).toFixed(2));
+
+        if (windowBuf.length < WINDOW_SIZE) continue;
+
+        if (!smoothed && sum * 4 >= windowBuf.length * 3) {
+            smoothed = true;
+        } else if (smoothed && sum * 4 <= windowBuf.length) {
+            smoothed = false;
+        }
+
+        if (smoothed !== pendingState) {
+            pendingState = smoothed;
+            candidateSinceMs = nowMs;
+        }
+
+        const requiredDwell = pendingState ? occupyDwellMs : freeDwellMs;
+        if (pendingState !== occupied && nowMs - candidateSinceMs >= requiredDwell) {
+            occupied = pendingState;
+            transitions.push({ timeMs: nowMs, occupied });
+        }
+    }
+
+    return { occupied, smoothed, pendingState, ratio, transitions };
 }
 
 export interface PendingGateDetection {
@@ -110,10 +173,10 @@ class HardwareController {
         lcd1Lines: ["LOI VAO", "CON TRONG: 4 SLOT", "", ""],
         lcd2Lines: ["LOI RA", "", "", ""],
         slotSensors: [
-            { slotIndex: 1, spaceId: null, code: "A01", samples: [0, 0, 0, 0, 0], average: 0, occupied: false, lastChangedAt: null },
-            { slotIndex: 2, spaceId: null, code: "A02", samples: [0, 0, 0, 0, 0], average: 0, occupied: false, lastChangedAt: null },
-            { slotIndex: 3, spaceId: null, code: "B01", samples: [0, 0, 0, 0, 0], average: 0, occupied: false, lastChangedAt: null },
-            { slotIndex: 4, spaceId: null, code: "B02", samples: [0, 0, 0, 0, 0], average: 0, occupied: false, lastChangedAt: null },
+            { slotIndex: 1, spaceId: null, code: "A01", pin: 32, sensorModel: "MH-Sensor-Series (Flying Fish)", pending: false, ratio: 0, samples: [0, 0, 0, 0, 0], average: 0, occupied: false, lastChangedAt: null },
+            { slotIndex: 2, spaceId: null, code: "A02", pin: 33, sensorModel: "MH-Sensor-Series (Flying Fish)", pending: false, ratio: 0, samples: [0, 0, 0, 0, 0], average: 0, occupied: false, lastChangedAt: null },
+            { slotIndex: 3, spaceId: null, code: "B01", pin: 34, sensorModel: "MH-Sensor-Series (Flying Fish)", pending: false, ratio: 0, samples: [0, 0, 0, 0, 0], average: 0, occupied: false, lastChangedAt: null },
+            { slotIndex: 4, spaceId: null, code: "B02", pin: 35, sensorModel: "MH-Sensor-Series (Flying Fish)", pending: false, ratio: 0, samples: [0, 0, 0, 0, 0], average: 0, occupied: false, lastChangedAt: null },
         ],
     };
 
@@ -171,6 +234,10 @@ class HardwareController {
                 slotIndex: i + 1,
                 spaceId: sp?.id ?? null,
                 code: sp?.code ?? `SLOT-${i + 1}`,
+                pin: prev?.pin ?? FLYING_FISH_SLOT_PINS[i],
+                sensorModel: prev?.sensorModel ?? "MH-Sensor-Series (Flying Fish)",
+                pending: prev?.pending ?? false,
+                ratio: prev?.ratio ?? (isOcc ? 1 : 0),
                 samples: prev?.samples?.length ? prev.samples : Array(SENSOR_WINDOW_SIZE).fill(isOcc ? 1 : 0),
                 average: prev?.samples?.length
                     ? Number((prev.samples.reduce((a, b) => a + b, 0) / prev.samples.length).toFixed(2))
@@ -492,11 +559,11 @@ class HardwareController {
         const normPlate = normalizePlate(cleanPlate);
         if (!normPlate) return;
 
-        // Kiểm tra xem biển số có thuộc xe đã đăng ký không
+        // Kiểm tra xem biển số có thuộc xe đã đăng ký không (bỏ qua xe khách đã tự xóa)
         const [regVehicle] = await db
             .select()
             .from(vehicles)
-            .where(and(eq(vehicles.normalizedPlate, normPlate), eq(vehicles.status, "ACTIVE")))
+            .where(and(eq(vehicles.normalizedPlate, normPlate), eq(vehicles.status, "ACTIVE"), isNull(vehicles.ownerRemovedAt)))
             .limit(1);
 
         const isRegistered = Boolean(regVehicle);
@@ -662,11 +729,22 @@ class HardwareController {
         occupied?: boolean;
         distanceCm?: number;
         source?: string;
+        forceConfirm?: boolean;
+        pin?: number;
+        ratio?: number;
+        pending?: boolean;
     }) {
         await this.syncSlotSensorsFromDb();
         const idx = Math.max(1, Math.min(4, Math.round(params.slotIndex))) - 1;
         const slot = this.state.slotSensors[idx];
         if (!slot) return null;
+
+        if (typeof params.pin === "number" && Number.isFinite(params.pin)) {
+            slot.pin = params.pin;
+        }
+        if (typeof params.pending === "boolean") {
+            slot.pending = params.pending;
+        }
 
         // Quy đổi khoảng cách siêu âm (nếu có) hoặc boolean sang mẫu nhị phân 0 / 1
         let sample = 0;
@@ -676,19 +754,32 @@ class HardwareController {
             sample = params.distanceCm > 1 && params.distanceCm <= 15 ? 1 : 0;
         }
 
-        slot.samples.push(sample);
-        if (slot.samples.length > SENSOR_WINDOW_SIZE) {
-            slot.samples.shift();
+        if (params.forceConfirm) {
+            slot.samples = Array(SENSOR_WINDOW_SIZE).fill(sample);
+        } else {
+            slot.samples.push(sample);
+            if (slot.samples.length > SENSOR_WINDOW_SIZE) {
+                slot.samples.shift();
+            }
         }
 
         const sum = slot.samples.reduce((a, b) => a + b, 0);
         const avg = Number((sum / slot.samples.length).toFixed(2));
         slot.average = avg;
+        slot.ratio = typeof params.ratio === "number" && Number.isFinite(params.ratio)
+            ? Number(params.ratio.toFixed(2))
+            : avg;
 
         let stateChanged = false;
         let newOccupied = slot.occupied;
 
-        if (!slot.occupied && avg >= OCCUPIED_THRESHOLD) {
+        if (params.forceConfirm) {
+            const confirmedOccupied = sample === 1;
+            if (confirmedOccupied !== slot.occupied) {
+                newOccupied = confirmedOccupied;
+                stateChanged = true;
+            }
+        } else if (!slot.occupied && avg >= OCCUPIED_THRESHOLD) {
             newOccupied = true;
             stateChanged = true;
         } else if (slot.occupied && avg <= AVAILABLE_THRESHOLD) {
@@ -698,6 +789,7 @@ class HardwareController {
 
         if (stateChanged) {
             slot.occupied = newOccupied;
+            slot.pending = false;
             slot.lastChangedAt = new Date().toISOString();
             const newStatus = newOccupied ? "OCCUPIED" : "AVAILABLE";
 
@@ -709,8 +801,8 @@ class HardwareController {
             }
 
             const logMsg = newOccupied
-                ? `Cảm biến nhận diện Slot ${slot.code} ĐÃ CÓ XE (trung bình = ${Math.round(avg * 100)}%)`
-                : `Cảm biến nhận diện Slot ${slot.code} ĐÃ TRỐNG (trung bình = ${Math.round(avg * 100)}%)`;
+                ? `Cảm biến Flying Fish Slot ${slot.code} (GPIO${slot.pin ?? FLYING_FISH_SLOT_PINS[idx]}) ĐÃ CÓ XE (TB=${Math.round((slot.ratio ?? avg) * 100)}%)`
+                : `Cảm biến Flying Fish Slot ${slot.code} (GPIO${slot.pin ?? FLYING_FISH_SLOT_PINS[idx]}) ĐÃ TRỐNG (TB=${Math.round((slot.ratio ?? avg) * 100)}%)`;
 
             this.state.lastActionMessage = logMsg;
 
@@ -720,9 +812,11 @@ class HardwareController {
                 payload: {
                     slotIndex: slot.slotIndex,
                     slotCode: slot.code,
+                    pin: slot.pin ?? FLYING_FISH_SLOT_PINS[idx],
                     occupied: newOccupied,
                     status: newStatus,
                     movingAverage: avg,
+                    ratio: slot.ratio ?? avg,
                     samples: [...slot.samples],
                     message: logMsg,
                     source: params.source ?? "SENSOR_AVG",
@@ -747,8 +841,10 @@ class HardwareController {
         return {
             slotIndex: slot.slotIndex,
             code: slot.code,
+            pin: slot.pin,
             occupied: slot.occupied,
             average: slot.average,
+            ratio: slot.ratio,
             samples: slot.samples,
             stateChanged,
         };
@@ -756,17 +852,19 @@ class HardwareController {
 
     /**
      * Cho phép đẩy đủ cửa sổ mẫu (xác nhận ngay lập tức qua bộ lọc trung bình) khi test trên giao diện
-     * hoặc nhận mảng 4 slot từ ESP32 qua MQTT.
+     * hoặc nhận mảng 4 slot từ ESP32 qua MQTT (đã lọc 20 mẫu + giữ ổn định 2.5s chống nhiễu).
      */
     public async handleSlotSensorMqtt(data: Record<string, unknown>) {
         if (Array.isArray(data.slots)) {
+            const batchConfirmed = Boolean(data.confirmed ?? data.forceConfirm ?? false);
             for (let i = 0; i < Math.min(4, data.slots.length); i++) {
                 const item = data.slots[i];
                 if (typeof item === "boolean" || typeof item === "number") {
                     await this.updateSlotSensorSample({
                         slotIndex: i + 1,
                         occupied: Boolean(item),
-                        source: "MQTT_SLOTS",
+                        forceConfirm: batchConfirmed,
+                        source: String(data.source ?? "MQTT_SLOTS"),
                     });
                 } else if (item && typeof item === "object") {
                     const obj = item as Record<string, unknown>;
@@ -774,7 +872,11 @@ class HardwareController {
                         slotIndex: Number(obj.slot ?? i + 1),
                         occupied: typeof obj.occupied === "boolean" ? obj.occupied : undefined,
                         distanceCm: typeof obj.distanceCm === "number" ? obj.distanceCm : undefined,
-                        source: "MQTT_SLOTS",
+                        forceConfirm: Boolean(obj.confirmed ?? obj.forceConfirm ?? batchConfirmed),
+                        pin: typeof obj.pin === "number" ? obj.pin : undefined,
+                        ratio: typeof obj.ratio === "number" ? obj.ratio : undefined,
+                        pending: typeof obj.pending === "boolean" ? obj.pending : undefined,
+                        source: String(data.source ?? "MQTT_SLOTS"),
                     });
                 }
             }
@@ -783,16 +885,17 @@ class HardwareController {
 
         if (data.slot !== undefined) {
             const slotIndex = Number(data.slot);
-            const forceConfirm = Boolean(data.forceConfirm);
-            const repeats = forceConfirm ? SENSOR_WINDOW_SIZE : 1;
-            for (let r = 0; r < repeats; r++) {
-                await this.updateSlotSensorSample({
-                    slotIndex,
-                    occupied: typeof data.occupied === "boolean" ? data.occupied : undefined,
-                    distanceCm: typeof data.distanceCm === "number" ? data.distanceCm : undefined,
-                    source: String(data.source ?? "MQTT_SLOT"),
-                });
-            }
+            const forceConfirm = Boolean(data.forceConfirm ?? data.confirmed ?? false);
+            await this.updateSlotSensorSample({
+                slotIndex,
+                occupied: typeof data.occupied === "boolean" ? data.occupied : undefined,
+                distanceCm: typeof data.distanceCm === "number" ? data.distanceCm : undefined,
+                forceConfirm,
+                pin: typeof data.pin === "number" ? data.pin : undefined,
+                ratio: typeof data.ratio === "number" ? data.ratio : undefined,
+                pending: typeof data.pending === "boolean" ? data.pending : undefined,
+                source: String(data.source ?? "MQTT_SLOT"),
+            });
         }
     }
 
@@ -958,12 +1061,37 @@ class HardwareController {
 
         const normPlate = normalizePlate(rawPlate);
 
-        // Kiểm tra biển số xe này có phải là xe ĐÃ ĐĂNG KÝ trong hệ thống không
+        // Kiểm tra biển số xe này có phải là xe ĐÃ ĐĂNG KÝ trong hệ thống không (bỏ qua xe khách đã tự xóa)
         const [registeredVehicleByPlate] = await db
             .select()
             .from(vehicles)
-            .where(and(eq(vehicles.normalizedPlate, normPlate), eq(vehicles.status, "ACTIVE")))
+            .where(
+                and(
+                    eq(vehicles.normalizedPlate, normPlate),
+                    eq(vehicles.status, "ACTIVE"),
+                    isNull(vehicles.ownerRemovedAt),
+                ),
+            )
             .limit(1);
+
+        const [plateHasTag] = registeredVehicleByPlate
+            ? await db
+                  .select({ id: rfidTags.id })
+                  .from(rfidTags)
+                  .where(and(eq(rfidTags.vehicleId, registeredVehicleByPlate.id), eq(rfidTags.isActive, true)))
+                  .limit(1)
+            : [];
+
+        const customerOwnerId = registeredVehicleByPlate
+            ? await customerOwnerOf(db, registeredVehicleByPlate.id)
+            : null;
+
+        // Xe do khách hàng tự đăng ký trên web nhưng chưa được gán thẻ RFID riêng có thể dùng thẻ vãng lai trống
+        const customerSelfRegisteredWithoutTag =
+            Boolean(registeredVehicleByPlate) &&
+            !registeredTag &&
+            !plateHasTag &&
+            Boolean(customerOwnerId);
 
         // Kiểm tra biển số xe này có ĐANG Ở BÊN TRONG bãi không
         const activeOnLot = await db
@@ -1047,8 +1175,11 @@ class HardwareController {
 
         if (isPlateRegistered) {
             // Biển số là của xe ĐÃ ĐĂNG KÝ:
-            // Nếu quẹt thẻ vãng lai (chưa đăng ký) hoặc quẹt thẻ của xe khác -> Từ chối: "xin vui lòng nhận thẻ khác"
-            if (!registeredTag || registeredTag.vehicle.id !== registeredVehicleByPlate!.id) {
+            // Nếu xe đã có thẻ RFID riêng (hoặc là xe thành viên nội bộ), bắt buộc phải quẹt đúng thẻ đó
+            if (
+                !customerSelfRegisteredWithoutTag &&
+                (!registeredTag || registeredTag.vehicle.id !== registeredVehicleByPlate!.id)
+            ) {
                 return await rejectEntry(
                     "REGISTERED_PLATE_WRONG_CARD",
                     `Xe ${rawPlate} là xe đã đăng ký, thẻ ${uid} không khớp với xe này`,
@@ -1348,7 +1479,7 @@ class HardwareController {
         }
 
         // Quẹt thẻ trùng với biển số -> Tính phí & Mở cổng cho ra
-        const exitTime = new Date();
+        const exitTime = activeSessionByCard.exitTime ?? new Date();
         const durationMinutes = Math.max(1, Math.ceil((exitTime.getTime() - activeSessionByCard.entryTime.getTime()) / 60000));
         const snapshot = (activeSessionByCard.pricingSnapshot as PricingSnapshot | null) ?? {
             baseFeeVnd: 5000,
@@ -1358,7 +1489,13 @@ class HardwareController {
             maxDailyFeeVnd: 100000,
         };
         const isRegisteredMember = Boolean(activeSessionByCard.vehicleId);
-        const feeVnd = isRegisteredMember ? 0 : calculateFeeVnd(snapshot, durationMinutes);
+        const customerOwnerId = await customerOwnerOf(db, activeSessionByCard.vehicleId);
+        const feeVnd =
+            isRegisteredMember && !customerOwnerId
+                ? 0
+                : activeSessionByCard.exitTime && activeSessionByCard.finalFeeVnd !== null
+                  ? activeSessionByCard.finalFeeVnd
+                  : calculateFeeVnd(snapshot, durationMinutes);
 
         let exitDetectionId = detected?.detectionId;
         if (!exitDetectionId) {
@@ -1377,6 +1514,152 @@ class HardwareController {
                 })
                 .returning({ id: plateDetections.id });
             exitDetectionId = createdDet?.id;
+        }
+
+        const feeTextVi = `${feeVnd.toLocaleString("vi-VN")} đ`;
+        const feeTextAscii = `${feeVnd.toLocaleString("en-US")} VND`;
+
+        // Nếu xe thuộc tài khoản khách hàng (CUSTOMER), tự động trừ phí vào ví của khách hàng
+        if (customerOwnerId) {
+            const walletResult = await db.transaction(async (tx) => {
+                const [locked] = await tx
+                    .select()
+                    .from(parkingSessions)
+                    .where(eq(parkingSessions.id, activeSessionByCard.id))
+                    .for("update");
+                if (!locked || ["COMPLETED", "CANCELLED"].includes(locked.status)) return { outcome: "PAID" as const };
+                const charge = await chargeSessionFromWallet(tx, locked, feeVnd, {
+                    id: null,
+                    username: "gate-exit",
+                });
+                if (charge.outcome !== "PAID") {
+                    await tx
+                        .update(parkingSessions)
+                        .set({
+                            status: "AWAITING_PAYMENT",
+                            exitGateId: EXIT_GATE_ID,
+                            exitDetectionId,
+                            exitTime,
+                            calculatedFeeVnd: feeVnd,
+                            finalFeeVnd: feeVnd,
+                            updatedAt: new Date(),
+                        })
+                        .where(eq(parkingSessions.id, activeSessionByCard.id));
+                    return charge;
+                }
+                await tx
+                    .update(parkingSessions)
+                    .set({
+                        status: "COMPLETED",
+                        exitGateId: EXIT_GATE_ID,
+                        exitDetectionId,
+                        exitTime,
+                        calculatedFeeVnd: feeVnd,
+                        finalFeeVnd: feeVnd,
+                        notes: `${activeSessionByCard.notes ?? ""} | Ra cổng RFID:${uid} (Trừ ví)`.trim(),
+                        updatedAt: new Date(),
+                    })
+                    .where(eq(parkingSessions.id, activeSessionByCard.id));
+                if (activeSessionByCard.spaceId) {
+                    await tx
+                        .update(parkingSpaces)
+                        .set({ status: "AVAILABLE", updatedAt: new Date() })
+                        .where(eq(parkingSpaces.id, activeSessionByCard.spaceId));
+                }
+                await tx.insert(deviceEvents).values({
+                    deviceId: DEFAULT_DEVICE_ID,
+                    eventType: "RFID_READ",
+                    payload: {
+                        tagCode: uid,
+                        licensePlate: activeSessionByCard.licensePlate,
+                        direction: "EXIT",
+                        feeVnd,
+                        durationMinutes,
+                        sessionId: activeSessionByCard.id,
+                        accepted: true,
+                        message: `Chi phí: ${feeTextVi} (Đã trừ ví), chúc thượng lộ bình an`,
+                    },
+                });
+                return charge;
+            });
+
+            if (walletResult.outcome !== "PAID") {
+                const holdMsg = `Khách đăng ký ${activeSessionByCard.licensePlate}: số dư ví không đủ ${feeTextVi}. Vui lòng nạp thêm vào ví rồi quẹt lại thẻ hoặc thanh toán tại quầy.`;
+                this.state.exitScreenMessage = holdMsg;
+                this.state.lastActionMessage = `[Cổng ra] ${holdMsg}`;
+                this.sendLcdMessage(2, [
+                    `XE BS: ${activeSessionByCard.licensePlate}`,
+                    "SO DU VI KHONG DU!",
+                    `CAN: ${feeTextAscii}`,
+                    "VUI LONG NAP VI",
+                ]);
+                this.scheduleExitIdleReset(12000);
+                publishRfidProcess({
+                    gateId: EXIT_GATE_ID,
+                    direction: "EXIT",
+                    uid,
+                    member: isRegisteredMember,
+                    plate: activeSessionByCard.licensePlate,
+                    entryPlate: activeSessionByCard.licensePlate,
+                    feeVnd,
+                    durationMinutes,
+                    accepted: false,
+                    awaitingPayment: true,
+                    message: holdMsg,
+                    occurredAt: new Date().toISOString(),
+                });
+                publishDeviceRealtimeUpdate({ deviceId: DEFAULT_DEVICE_ID, status: "ONLINE", reason: "event" });
+                return {
+                    ok: false,
+                    direction: "EXIT" as const,
+                    sessionId: activeSessionByCard.id,
+                    uid,
+                    licensePlate: activeSessionByCard.licensePlate,
+                    feeVnd,
+                    durationMinutes,
+                    message: holdMsg,
+                };
+            }
+
+            this.pendingExit = null;
+            const exitMsg = `Chi phí: ${feeTextVi} (Đã trừ ví), chúc thượng lộ bình an`;
+            this.state.exitScreenMessage = exitMsg;
+            this.state.lastActionMessage = `[Cổng ra] Xe ${activeSessionByCard.licensePlate}: ${exitMsg}`;
+            this.sendLcdMessage(2, [
+                `XE BS: ${activeSessionByCard.licensePlate}`,
+                `DA TRU VI: ${feeTextAscii}`,
+                "CHUC THUONG LO",
+                "BINH AN!",
+            ]);
+            await this.sendBarrierCommand("EXIT", "OPEN", 6000);
+            const counts = await this.getParkingCounts();
+            if (!this.pendingEntry) await this.refreshEntryIdleDisplay();
+            publishRfidProcess({
+                gateId: EXIT_GATE_ID,
+                direction: "EXIT",
+                uid,
+                member: isRegisteredMember,
+                plate: activeSessionByCard.licensePlate,
+                entryPlate: activeSessionByCard.licensePlate,
+                feeVnd,
+                durationMinutes,
+                accepted: true,
+                message: exitMsg,
+                occurredAt: new Date().toISOString(),
+            });
+            publishDeviceRealtimeUpdate({ deviceId: DEFAULT_DEVICE_ID, status: "ONLINE", reason: "event" });
+            return {
+                ok: true,
+                direction: "EXIT" as const,
+                sessionId: activeSessionByCard.id,
+                uid,
+                licensePlate: activeSessionByCard.licensePlate,
+                feeVnd,
+                durationMinutes,
+                freeSpaces: counts.available,
+                totalSpaces: counts.total,
+                message: exitMsg,
+            };
         }
 
         await db.transaction(async (tx) => {
@@ -1439,8 +1722,6 @@ class HardwareController {
         });
 
         this.pendingExit = null;
-        const feeTextVi = `${feeVnd.toLocaleString("vi-VN")} đ`;
-        const feeTextAscii = `${feeVnd.toLocaleString("en-US")} VND`;
         const exitMsg = `Chi phí: ${feeTextVi}, chúc thượng lộ bình an`;
 
         this.state.exitScreenMessage = exitMsg;

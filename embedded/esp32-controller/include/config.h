@@ -53,10 +53,10 @@
 #ifndef BUZZER_PIN
 #define BUZZER_PIN -1
 #endif
-// All configured inputs are active LOW and require external pull-ups.
-// Slots are {stable ID, GPIO}; gate trigger/safety inputs are NOT parking slots.
+// All configured inputs are active LOW (MH-Sensor-Series Flying Fish LOW = vehicle/obstacle detected).
+// Slots are {stable ID, GPIO}; pins 32, 33, 34, 35 map to A01, A02, B01, B02.
 #ifndef PARKING_SLOTS
-#define PARKING_SLOTS {nullptr, -1}
+#define PARKING_SLOTS {"A01", 32}, {"A02", 33}, {"B01", 34}, {"B02", 35}
 #endif
 #ifndef MOVEMENT_TIMEOUT_MS
 #define MOVEMENT_TIMEOUT_MS 5000

@@ -1,7 +1,7 @@
 import { z } from "zod";
 import { and, count, desc, eq, gte, ilike, isNull, lte, sql } from "drizzle-orm";
 import { TRPCError } from "@trpc/server";
-import { operatorProcedure, protectedProcedure, router } from "../../trpc/trpc.ts";
+import { operatorProcedure, staffProcedure, router } from "../../trpc/trpc.ts";
 import {
     auditLogs,
     gates,
@@ -19,6 +19,7 @@ import { calculateFeeVnd, type PricingSnapshot } from "./pricing.ts";
 import { assertValidTransition, sessionStatusSchema } from "./state-machine.ts";
 import { manualSessionProcedures } from "./manual-exit.ts";
 import { handleRfidScan } from "./rfid-service.ts";
+import { chargeSessionFromWallet } from "../customer/wallet.ts";
 
 const vehicleTypeSchema = z.enum(["CAR", "MOTORBIKE", "TRUCK", "BUS", "OTHER"]);
 const notFound = () => new TRPCError({ code: "NOT_FOUND", message: "Không tìm thấy phiên đỗ xe" });
@@ -42,7 +43,7 @@ const auditValues = (user: { id: string; username: string }, action: string, id:
 
 export const sessionsRouter = router({
     ...manualSessionProcedures,
-    list: protectedProcedure
+    list: staffProcedure
         .input(
             z.object({
                 search: z.string().trim().max(50).optional(),
@@ -99,7 +100,7 @@ export const sessionsRouter = router({
             };
         }),
 
-    get: protectedProcedure.input(z.object({ sessionId: z.string().uuid() })).query(async ({ ctx, input }) => {
+    get: staffProcedure.input(z.object({ sessionId: z.string().uuid() })).query(async ({ ctx, input }) => {
         const [session] = await ctx.db
             .select()
             .from(parkingSessions)
@@ -167,11 +168,13 @@ export const sessionsRouter = router({
                         selectedSpaceId = place.space.id;
                     }
 
-                    const [vehicle] = await tx
+                    const [registered] = await tx
                         .select()
                         .from(vehicles)
                         .where(eq(vehicles.normalizedPlate, licensePlate))
                         .limit(1);
+                    /* A plate its customer removed from their account is treated as an unregistered visitor. */
+                    const vehicle = registered?.ownerRemovedAt ? undefined : registered;
                     if (vehicle && vehicle.status !== "ACTIVE")
                         throw badRequest("Trạng thái xe đã đăng ký không hợp lệ");
                     if (input.entryDetectionId) {
@@ -271,7 +274,7 @@ export const sessionsRouter = router({
             });
         }),
 
-    quote: protectedProcedure.input(z.object({ sessionId: z.string().uuid() })).query(async ({ ctx, input }) => {
+    quote: staffProcedure.input(z.object({ sessionId: z.string().uuid() })).query(async ({ ctx, input }) => {
         const [session] = await ctx.db
             .select()
             .from(parkingSessions)
@@ -357,7 +360,13 @@ export const sessionsRouter = router({
                 await tx
                     .insert(auditLogs)
                     .values(auditValues(ctx.user, "SESSION_EXIT_RECORDED", session.id, input.reason));
-                return { feeVnd, durationMinutes };
+                const charge = await chargeSessionFromWallet(tx, session, feeVnd, ctx.user);
+                if (charge.outcome === "PAID")
+                    await tx
+                        .update(parkingSessions)
+                        .set({ status: "PAID", updatedAt: new Date() })
+                        .where(eq(parkingSessions.id, session.id));
+                return { feeVnd, durationMinutes, walletCharged: charge.outcome === "PAID" };
             }),
         ),
 

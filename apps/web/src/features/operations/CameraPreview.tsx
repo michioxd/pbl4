@@ -55,7 +55,7 @@ export const CameraPreview = forwardRef<
     const [playbackError, setPlaybackError] = useState(false);
     const [hasFrame, setHasFrame] = useState(false);
     const [retryNonce, setRetryNonce] = useState(0);
-    const [useProxyFallback, setUseProxyFallback] = useState(false);
+    const [useDirectFallback, setUseDirectFallback] = useState(false);
     const detectionsRef = useRef(detections);
     const liveDetectionRef = useRef(liveDetection);
 
@@ -106,7 +106,7 @@ export const CameraPreview = forwardRef<
                         return offscreen.toDataURL("image/jpeg", 0.85);
                     }
                 } catch {
-                    setUseProxyFallback(true);
+                    setPlaybackError(false);
                 }
             }
 
@@ -126,7 +126,7 @@ export const CameraPreview = forwardRef<
 
     useEffect(() => {
         setPlaybackError(false);
-        setUseProxyFallback(false);
+        setUseDirectFallback(false);
         if (!streamUrl) {
             setHasFrame(false);
             latestBitmapRef.current?.close();
@@ -209,53 +209,40 @@ export const CameraPreview = forwardRef<
         };
 
         const context = canvas.getContext("2d");
+        let lastOverlaySig = "";
+        let lastOverlayDrawMs = 0;
+
         const draw = () => {
             if (context) {
-                const ratio = window.devicePixelRatio || 1;
-                const cw = container.clientWidth;
-                const ch = container.clientHeight;
-                context.setTransform(1, 0, 0, 1, 0, 0);
-                context.clearRect(0, 0, canvas.width, canvas.height);
-                context.setTransform(ratio, 0, 0, ratio, 0, 0);
-
                 const bitmap = latestBitmapRef.current;
                 const img = imgRef.current;
                 const hasRelayBitmap = !!streamUrl && !!bitmap;
                 const hasActiveVideo = !!stream?.active && !!video && !video.paused && video.readyState >= 2;
-                const hasActiveImage = !!mjpegUrl;
+                const hasActiveImage = !!mjpegUrl && (img?.naturalWidth ?? 0) > 0;
 
-                if (hasRelayBitmap && bitmap && cw > 0 && ch > 0) {
-                    const scale = Math.min(cw / bitmap.width, ch / bitmap.height);
-                    const drawW = bitmap.width * scale;
-                    const drawH = bitmap.height * scale;
-                    const offsetX = (cw - drawW) / 2;
-                    const offsetY = (ch - drawH) / 2;
-                    context.drawImage(bitmap, offsetX, offsetY, drawW, drawH);
-                }
+                const cw = container.clientWidth;
+                const ch = container.clientHeight;
+                const contentWidth = hasRelayBitmap
+                    ? bitmap!.width
+                    : hasActiveVideo
+                      ? video?.videoWidth || 640
+                      : img?.naturalWidth || 640;
+                const contentHeight = hasRelayBitmap
+                    ? bitmap!.height
+                    : hasActiveVideo
+                      ? video?.videoHeight || 480
+                      : img?.naturalHeight || 480;
+
+                const live = liveDetectionRef.current;
+                let targetBox = null;
+                let plateText = "Biển số xe";
 
                 if (hasRelayBitmap || hasActiveVideo || hasActiveImage) {
-                    const contentWidth = hasRelayBitmap
-                        ? bitmap!.width
-                        : hasActiveVideo
-                          ? video?.videoWidth || 640
-                          : img?.naturalWidth || 640;
-                    const contentHeight = hasRelayBitmap
-                        ? bitmap!.height
-                        : hasActiveVideo
-                          ? video?.videoHeight || 480
-                          : img?.naturalHeight || 480;
-
-                    // 1. Ưu tiên khung nhận diện trực tiếp từ AI (liveDetection)
-                    const live = liveDetectionRef.current;
-                    let targetBox = null;
-                    let plateText = "Biển số xe";
-
                     if (live && live.normalized_bbox) {
                         targetBox = live.normalized_bbox;
                         const pct = Number.isFinite(live.confidence) ? ` (${Math.round(live.confidence * 100)}%)` : "";
                         plateText = `${live.plate}${pct}`;
                     } else {
-                        // 2. Dự phòng lấy từ sự kiện backend gần nhất (< 6s)
                         const latest = detectionsRef.current
                             .filter(
                                 (event) =>
@@ -273,8 +260,35 @@ export const CameraPreview = forwardRef<
                             plateText = `${rawPlate}${pct}`;
                         }
                     }
+                }
 
-                    if (targetBox) {
+                const sig = `${cw}x${ch}|${contentWidth}x${contentHeight}|${
+                    targetBox
+                        ? `${targetBox.x.toFixed(3)},${targetBox.y.toFixed(3)},${targetBox.width.toFixed(3)},${targetBox.height.toFixed(3)}|${plateText}`
+                        : "none"
+                }`;
+                const nowMs = performance.now();
+                const shouldPaint = hasRelayBitmap || sig !== lastOverlaySig || nowMs - lastOverlayDrawMs >= 160;
+
+                if (shouldPaint) {
+                    lastOverlaySig = sig;
+                    lastOverlayDrawMs = nowMs;
+
+                    const ratio = window.devicePixelRatio || 1;
+                    context.setTransform(1, 0, 0, 1, 0, 0);
+                    context.clearRect(0, 0, canvas.width, canvas.height);
+                    context.setTransform(ratio, 0, 0, ratio, 0, 0);
+
+                    if (hasRelayBitmap && bitmap && cw > 0 && ch > 0) {
+                        const scale = Math.min(cw / bitmap.width, ch / bitmap.height);
+                        const drawW = bitmap.width * scale;
+                        const drawH = bitmap.height * scale;
+                        const offsetX = (cw - drawW) / 2;
+                        const offsetY = (ch - drawH) / 2;
+                        context.drawImage(bitmap, offsetX, offsetY, drawW, drawH);
+                    }
+
+                    if ((hasRelayBitmap || hasActiveVideo || hasActiveImage) && targetBox) {
                         const boxToProject = {
                             x: targetBox.x,
                             y: targetBox.y,
@@ -328,9 +342,11 @@ export const CameraPreview = forwardRef<
         };
     }, [cameraId, streamUrl, stream, mjpegUrl, retryNonce]);
 
+    const isExternalHttpMjpeg = !!mjpegUrl && !mjpegUrl.startsWith("/detector");
+    const usingStreamProxy = isExternalHttpMjpeg && !useDirectFallback;
     const baseMjpegSrc =
-        mjpegUrl && useProxyFallback && !mjpegUrl.startsWith("/detector")
-            ? `/detector/stream_proxy?url=${encodeURIComponent(mjpegUrl)}`
+        usingStreamProxy && mjpegUrl
+            ? `/detector/stream_proxy?url=${encodeURIComponent(mjpegUrl)}&camera_id=${encodeURIComponent(cameraId)}`
             : mjpegUrl;
 
     const effectiveMjpegSrc =
@@ -358,12 +374,11 @@ export const CameraPreview = forwardRef<
                     <Box
                         component="img"
                         ref={imgRef}
-                        crossOrigin="anonymous"
                         src={effectiveMjpegSrc}
                         alt="Luồng video ESP32-CAM"
                         onError={() => {
-                            if (!useProxyFallback && mjpegUrl && !mjpegUrl.startsWith("/detector")) {
-                                setUseProxyFallback(true);
+                            if (usingStreamProxy) {
+                                setUseDirectFallback(true);
                             } else {
                                 setPlaybackError(true);
                             }
@@ -422,7 +437,7 @@ export const CameraPreview = forwardRef<
                             size="small"
                             onClick={() => {
                                 setPlaybackError(false);
-                                setUseProxyFallback(false);
+                                setUseDirectFallback(false);
                                 setRetryNonce((value) => value + 1);
                                 if (videoRef.current && stream) void videoRef.current.play();
                             }}

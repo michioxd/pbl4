@@ -18,7 +18,7 @@ import {
     Typography,
 } from "@mui/material";
 
-import { labels } from "./format";
+import { errorMessage, labels } from "./format";
 export function Status({ value }: { value: string }) {
     return (
         <Chip
@@ -87,6 +87,8 @@ export function QueryState({ pending, error, retry }: { pending: boolean; error:
                 <Typography sx={{ mt: 1 }}>Đang tải dữ liệu…</Typography>
             </Box>
         );
+    if (error && (error as { data?: { code?: string } | null }).data?.code === "FORBIDDEN")
+        return <Alert severity="warning">Bạn không có quyền truy cập chức năng này.</Alert>;
     return error ? (
         <Alert
             severity="error"
@@ -96,7 +98,7 @@ export function QueryState({ pending, error, retry }: { pending: boolean; error:
                 </Button>
             }
         >
-            {error.message || "Không thể tải dữ liệu."}
+            {errorMessage(error) || "Không thể tải dữ liệu."}
         </Alert>
     ) : null;
 }

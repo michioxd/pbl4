@@ -1,12 +1,13 @@
 import { z } from "zod";
 import { TRPCError } from "@trpc/server";
 import { and, count, desc, eq, ilike, sql } from "drizzle-orm";
-import { operatorProcedure, protectedProcedure } from "../../trpc/trpc.ts";
+import { operatorProcedure, staffProcedure } from "../../trpc/trpc.ts";
 import { auditLogs, gates, parkingSessions, parkingSpaces, parkingZones, payments } from "../../db/schema/index.ts";
 import { calculateFeeVnd, type PricingSnapshot } from "./pricing.ts";
+import { chargeSessionFromWallet } from "../customer/wallet.ts";
 
 export const manualSessionProcedures = {
-    parked: protectedProcedure.input(z.object({ search: z.string().trim().max(50).optional(), page: z.number().int().min(1).max(100000).default(1) })).query(async ({ ctx, input }) => {
+    parked: staffProcedure.input(z.object({ search: z.string().trim().max(50).optional(), page: z.number().int().min(1).max(100000).default(1) })).query(async ({ ctx, input }) => {
         const where = and(sql`${parkingSessions.status} NOT IN ('COMPLETED','CANCELLED')`, input.search ? ilike(parkingSessions.licensePlate, `%${input.search}%`) : undefined);
         const [rows, totals] = await Promise.all([
             ctx.db.select({ session: parkingSessions, spaceCode: parkingSpaces.code, zoneName: parkingZones.name, paymentStatus: sql<"PAID" | "UNPAID">`CASE WHEN EXISTS (SELECT 1 FROM payments p WHERE p.session_id=${parkingSessions.id} AND p.status='PAID') THEN 'PAID' ELSE 'UNPAID' END` }).from(parkingSessions).leftJoin(parkingSpaces, eq(parkingSpaces.id, parkingSessions.spaceId)).leftJoin(parkingZones, eq(parkingZones.id, parkingSpaces.zoneId)).where(where).orderBy(desc(parkingSessions.entryTime)).limit(20).offset((input.page - 1) * 20),
@@ -26,13 +27,16 @@ export const manualSessionProcedures = {
         if (!snapshot) throw new TRPCError({ code: "BAD_REQUEST", message: "Phiên không có biểu phí để chốt công nợ" });
         const now = new Date();
         const feeVnd = paid?.amountVnd ?? session.finalFeeVnd ?? calculateFeeVnd(snapshot, Math.max(0, Math.ceil((now.getTime() - session.entryTime.getTime()) / 60000)));
-        if (!paid) {
+        // "Chưa thu" on a customer's vehicle is settled from the wallet; "đã thu" means cash, so the wallet is left alone.
+        const walletPaid = !paid && input.paymentStatus === "UNPAID" && (await chargeSessionFromWallet(tx, session, feeVnd, ctx.user)).outcome === "PAID";
+        const paymentStatus = walletPaid ? "PAID" as const : input.paymentStatus;
+        if (!paid && !walletPaid) {
             const payment = { sessionId: session.id, idempotencyKey: `manual-exit-${session.id}`, amountVnd: feeVnd, method: "CASH" as const, status: input.paymentStatus === "PAID" ? "PAID" as const : "PENDING" as const, processedBy: input.paymentStatus === "PAID" ? ctx.user.id : null, processedAt: input.paymentStatus === "PAID" ? now : null };
             await tx.insert(payments).values(payment);
         }
         await tx.update(parkingSessions).set({ status: "COMPLETED", exitGateId: gate.id, exitTime: session.exitTime ?? now, finalFeeVnd: feeVnd, calculatedFeeVnd: feeVnd, updatedAt: now }).where(eq(parkingSessions.id, session.id));
         if (session.spaceId) await tx.update(parkingSpaces).set({ status: "AVAILABLE", updatedAt: now }).where(eq(parkingSpaces.id, session.spaceId));
-        await tx.insert(auditLogs).values({ actorId: ctx.user.id, actorUsername: ctx.user.username, action: "SESSION_MANUAL_EXIT", resourceType: "parking_session", resourceId: session.id, reason: input.reason, after: { paymentStatus: input.paymentStatus, feeVnd, exitGateId: gate.id } });
-        return { feeVnd, paymentStatus: input.paymentStatus };
+        await tx.insert(auditLogs).values({ actorId: ctx.user.id, actorUsername: ctx.user.username, action: "SESSION_MANUAL_EXIT", resourceType: "parking_session", resourceId: session.id, reason: input.reason, after: { paymentStatus, feeVnd, exitGateId: gate.id, walletPaid } });
+        return { feeVnd, paymentStatus };
     })),
 };

@@ -26,11 +26,16 @@
  *     - VCC (Đỏ)                   : Nguồn 5V ngoài (Khuyên dùng nguồn rời >= 2A)
  *     - GND (Nâu/Đen)              : Nối chung với GND của ESP32
  *
- * [D] CẢM BIẾN HỒNG NGOẠI (IR SENSOR - ACTIVE LOW):
- *     - IR 1 (Kích hoạt Cổng Vào)  : OUT ---> GPIO 34 (Bắt buộc theo sơ đồ)
- *     - IR 2 (An toàn Cổng Vào)    : OUT ---> GPIO 35 (Tùy chọn - chống hạ cần vào xe)
- *     - IR 3 (Kích hoạt Cổng Ra)   : OUT ---> GPIO 32 (Tùy chọn)
- *     - IR 4 (An toàn Cổng Ra)     : OUT ---> GPIO 33 (Tùy chọn)
+ * [D] 4 CẢM BIẾN VỊ TRÍ ĐỖ MH-SENSOR-SERIES (FLYING FISH - ACTIVE LOW):
+ *     * LƯU Ý NGUỒN: Cấp VCC = 3.3V (chân 3V3) để xuất tín hiệu logic 3.3V an toàn cho ESP32!
+ *     - Slot 1 (A01) : VCC->3V3, GND->GND, OUT ---> GPIO 32
+ *     - Slot 2 (A02) : VCC->3V3, GND->GND, OUT ---> GPIO 33
+ *     - Slot 3 (B01) : VCC->3V3, GND->GND, OUT ---> GPIO 34 (Chỉ Input)
+ *     - Slot 4 (B02) : VCC->3V3, GND->GND, OUT ---> GPIO 35 (Chỉ Input)
+ *
+ * [D2] CẢM BIẾN CỔNG TÙY CHỌN (NẾU LẮP THÊM):
+ *     - IR kích hoạt Cổng vào (tùy chọn) : OUT ---> GPIO 25
+ *     - IR kích hoạt Cổng ra (tùy chọn)  : OUT ---> GPIO 26
  *
  * [E] ĐẦU ĐỌC THẺ TỪ RFID RC522 (GIAO TIẾP SPI):
  *     - SDA (SS) ---> GPIO 5
@@ -65,7 +70,7 @@ const char* WIFI_PASSWORD = "itfdanang"; // <-- Đổi mật khẩu WiFi
 const char* MQTT_SERVER   = "172.31.98.29";       // <-- IP LAN hiện tại của máy bạn (đổi nếu đổi mạng WiFi)
 const uint16_t MQTT_PORT  = 1883;
 const char* DEVICE_ID     = "ESP32-CTRL-01";
-const char* FIRMWARE_VER  = "2.0.0-MQTT";
+const char* FIRMWARE_VER  = "2.1.0-MQTT";
 
 // ===================== 2. ĐỊNH NGHĨA CHÂN PHẦN CỨNG (GPIO) =====================
 // I2C cho 2 màn hình LCD 2004
@@ -80,17 +85,30 @@ const char* FIRMWARE_VER  = "2.0.0-MQTT";
 #define SERVO_OPEN_ANGLE    90    // Góc mở thanh chắn (độ)
 #define SERVO_CLOSE_ANGLE   0     // Góc đóng thanh chắn (độ)
 
-// Cảm biến hồng ngoại IR (Active LOW: Có vật cản = LOW, Không có = HIGH)
-#define IR_ENTRY_TRIG_PIN   34    // IR phát hiện xe đến Cổng vào (Chân 34 chỉ Input)
-#define IR_ENTRY_SAFE_PIN   35    // IR an toàn dưới gầm Barrier vào (Chân 35 chỉ Input)
-#define IR_EXIT_TRIG_PIN    32    // IR phát hiện xe đến Cổng ra
-#define IR_EXIT_SAFE_PIN    33    // IR an toàn dưới gầm Barrier ra
+// 4 Cảm biến slot bãi xe MH-Sensor-Series (Flying Fish) — Active LOW (LOW = Có xe, HIGH = Trống)
+#define SLOT_COUNT                4
+#define SLOT_1_PIN                32    // Slot A01
+#define SLOT_2_PIN                33    // Slot A02
+#define SLOT_3_PIN                34    // Slot B01 (Input-only GPIO34)
+#define SLOT_4_PIN                35    // Slot B02 (Input-only GPIO35)
 
-// Nếu bạn chưa cắm các cảm biến IR phụ (35, 32, 33), đặt false để tránh nhiễu chân nổi:
-#define ENABLE_IR_ENTRY_TRIG  true
-#define ENABLE_IR_ENTRY_SAFE  false
-#define ENABLE_IR_EXIT_TRIG   false
-#define ENABLE_IR_EXIT_SAFE   false
+// Tham số bộ lọc chống nhiễu 2 tầng cho Flying Fish (bỏ qua người đi ngang qua < 2.5s)
+#define SLOT_SAMPLE_INTERVAL_MS   50    // Lấy mẫu mỗi 50ms (20Hz)
+#define SLOT_WINDOW_SIZE          20    // Trung bình trượt 20 mẫu (1.0 giây)
+#define SLOT_OCCUPY_PCT           75    // >= 75% (15/20 mẫu LOW) mới coi là tín hiệu thô có xe
+#define SLOT_FREE_PCT             25    // <= 25% (5/20 mẫu LOW) mới coi là tín hiệu thô trống
+#define SLOT_OCCUPY_DWELL_MS      2500  // Giữ ổn định >= 2.5 giây mới xác nhận ĐÃ CÓ XE
+#define SLOT_FREE_DWELL_MS        2000  // Giữ ổn định >= 2.0 giây mới xác nhận ĐÃ TRỐNG
+
+// Cảm biến cổng tùy chọn (mặc định tắt false để không xung đột 4 slot Flying Fish)
+#define IR_ENTRY_TRIG_PIN         25
+#define IR_EXIT_TRIG_PIN          26
+#define IR_ENTRY_SAFE_PIN         -1
+#define IR_EXIT_SAFE_PIN          -1
+#define ENABLE_IR_ENTRY_TRIG      false
+#define ENABLE_IR_ENTRY_SAFE      false
+#define ENABLE_IR_EXIT_TRIG       false
+#define ENABLE_IR_EXIT_SAFE       false
 
 // Đầu đọc thẻ RFID RC522 (SPI)
 #define RFID_SS_PIN         5     // SDA / SS
@@ -121,6 +139,29 @@ bool lastIrEntrySafe = false;
 bool lastIrExitTrig  = false;
 bool lastIrExitSafe  = false;
 unsigned long lastIrCheckMs = 0;
+
+struct SlotFilterState {
+  uint8_t slotIndex;
+  const char* code;
+  int pin;
+  uint8_t window[SLOT_WINDOW_SIZE];
+  uint8_t idx;
+  uint8_t count;
+  uint8_t sum;
+  bool smoothedActive;
+  bool pendingState;
+  bool confirmedOccupied;
+  unsigned long candidateSinceMs;
+  float ratio;
+};
+
+SlotFilterState slotFilters[SLOT_COUNT] = {
+  {1, "A01", SLOT_1_PIN, {0}, 0, 0, 0, false, false, false, 0, 0.0f},
+  {2, "A02", SLOT_2_PIN, {0}, 0, 0, 0, false, false, false, 0, 0.0f},
+  {3, "B01", SLOT_3_PIN, {0}, 0, 0, 0, false, false, false, 0, 0.0f},
+  {4, "B02", SLOT_4_PIN, {0}, 0, 0, 0, false, false, false, 0, 0.0f}
+};
+unsigned long lastSlotSampleMs = 0;
 
 String lastCardUid = "";
 unsigned long lastCardTimeMs = 0;
@@ -203,14 +244,58 @@ void setExitBarrier(bool open, unsigned long autoCloseMs = 6000) {
 }
 
 // ===================== 7. GIAO TIẾP MQTT VỚI SERVER =====================
+void publishSlotsTelemetry(const char* sourceTag = "FLYING_FISH_FILTER") {
+  if (!mqtt.connected()) return;
+  String payload = "{\"deviceId\":\"";
+  payload += DEVICE_ID;
+  payload += "\",\"sensorModel\":\"MH-Sensor-Series\",\"source\":\"";
+  payload += sourceTag;
+  payload += "\",\"confirmed\":true,\"slots\":[";
+  for (int i = 0; i < SLOT_COUNT; i++) {
+    if (i > 0) payload += ",";
+    payload += "{\"slot\":";
+    payload += String(slotFilters[i].slotIndex);
+    payload += ",\"code\":\"";
+    payload += slotFilters[i].code;
+    payload += "\",\"pin\":";
+    payload += String(slotFilters[i].pin);
+    payload += ",\"occupied\":";
+    payload += (slotFilters[i].confirmedOccupied ? "true" : "false");
+    payload += ",\"confirmed\":true";
+    payload += ",\"pending\":";
+    payload += (slotFilters[i].pendingState != slotFilters[i].confirmedOccupied ? "true" : "false");
+    payload += ",\"ratio\":";
+    payload += String(slotFilters[i].ratio, 2);
+    payload += "}";
+  }
+  payload += "]}";
+  mqtt.publish("parking/events/slots", payload.c_str());
+}
+
 void publishStatus() {
   if (!mqtt.connected()) return;
-  char payload[320];
+  String slotsJson = "[";
+  for (int i = 0; i < SLOT_COUNT; i++) {
+    if (i > 0) slotsJson += ",";
+    slotsJson += "{\"slot\":";
+    slotsJson += String(slotFilters[i].slotIndex);
+    slotsJson += ",\"pin\":";
+    slotsJson += String(slotFilters[i].pin);
+    slotsJson += ",\"occupied\":";
+    slotsJson += (slotFilters[i].confirmedOccupied ? "true" : "false");
+    slotsJson += ",\"confirmed\":true,\"ratio\":";
+    slotsJson += String(slotFilters[i].ratio, 2);
+    slotsJson += "}";
+  }
+  slotsJson += "]";
+
+  char payload[768];
   snprintf(
     payload,
     sizeof(payload),
     "{\"deviceId\":\"%s\",\"online\":true,\"ip\":\"%s\",\"rssi\":%d,\"firmware\":\"%s\","
-    "\"barrierEntry\":\"%s\",\"barrierExit\":\"%s\",\"irEntry\":%s,\"irEntrySafety\":%s,\"irExit\":%s,\"irExitSafety\":%s}",
+    "\"barrierEntry\":\"%s\",\"barrierExit\":\"%s\",\"irEntry\":%s,\"irEntrySafety\":%s,"
+    "\"irExit\":%s,\"irExitSafety\":%s,\"slots\":%s}",
     DEVICE_ID,
     WiFi.localIP().toString().c_str(),
     WiFi.RSSI(),
@@ -220,7 +305,8 @@ void publishStatus() {
     lastIrEntryTrig ? "true" : "false",
     lastIrEntrySafe ? "true" : "false",
     lastIrExitTrig ? "true" : "false",
-    lastIrExitSafe ? "true" : "false"
+    lastIrExitSafe ? "true" : "false",
+    slotsJson.c_str()
   );
   mqtt.publish("parking/events/status", payload);
 }
@@ -351,12 +437,76 @@ void pollRfidReader() {
   publishRfidEvent(uid, "AUTO");
 }
 
+void pollSlotFlyingFishSensors() {
+  unsigned long now = millis();
+  if (now - lastSlotSampleMs < SLOT_SAMPLE_INTERVAL_MS) return;
+  lastSlotSampleMs = now;
+
+  bool anyTransition = false;
+
+  for (int i = 0; i < SLOT_COUNT; i++) {
+    SlotFilterState &s = slotFilters[i];
+    // MH-Sensor-Series (Flying Fish): OUT = LOW khi có vật cản/xe, HIGH khi trống
+    uint8_t sample = (digitalRead(s.pin) == LOW) ? 1 : 0;
+
+    if (s.count == SLOT_WINDOW_SIZE) {
+      s.sum -= s.window[s.idx];
+    } else {
+      s.count++;
+    }
+    s.window[s.idx] = sample;
+    s.sum += sample;
+    s.idx = (s.idx + 1) % SLOT_WINDOW_SIZE;
+    s.ratio = (s.count > 0) ? ((float)s.sum / (float)s.count) : 0.0f;
+
+    if (s.count < SLOT_WINDOW_SIZE) continue;
+
+    // Tầng 1: Hysteresis trên cửa sổ trượt 20 mẫu (1 giây)
+    int pct = (int)((s.sum * 100) / s.count);
+    if (!s.smoothedActive && pct >= SLOT_OCCUPY_PCT) {
+      s.smoothedActive = true;
+    } else if (s.smoothedActive && pct <= SLOT_FREE_PCT) {
+      s.smoothedActive = false;
+    }
+
+    // Tầng 2: Dwell-Time bất đối xứng — bỏ qua người đi bộ ngang qua (< 2.5s)
+    if (s.smoothedActive != s.pendingState) {
+      s.pendingState = s.smoothedActive;
+      s.candidateSinceMs = now;
+      if (s.pendingState != s.confirmedOccupied) {
+        Serial.printf(
+          "[FLYING FISH] Slot %s (GPIO%d): phát hiện tín hiệu tạm (%s, ratio=%.2f) -> đang kiểm tra giữ ổn định...\n",
+          s.code, s.pin, s.pendingState ? "CO VAT CAN" : "TRONG", s.ratio
+        );
+      }
+    }
+
+    unsigned long requiredDwellMs = s.pendingState ? SLOT_OCCUPY_DWELL_MS : SLOT_FREE_DWELL_MS;
+    if (s.pendingState != s.confirmedOccupied && (now - s.candidateSinceMs) >= requiredDwellMs) {
+      s.confirmedOccupied = s.pendingState;
+      anyTransition = true;
+      Serial.printf(
+        "[FLYING FISH XAC NHAN] Slot %s (GPIO%d) -> %s (ratio=%.2f, on dinh >= %lu ms)\n",
+        s.code, s.pin,
+        s.confirmedOccupied ? "DA CO XE" : "DA TRONG",
+        s.ratio,
+        requiredDwellMs
+      );
+    }
+  }
+
+  if (anyTransition) {
+    publishSlotsTelemetry("FLYING_FISH_CONFIRMED");
+    publishStatus();
+  }
+}
+
 void pollIrSensors() {
   unsigned long now = millis();
   if (now - lastIrCheckMs < 120) return; // Chu kỳ đọc 120ms chống nhiễu
   lastIrCheckMs = now;
 
-  if (ENABLE_IR_ENTRY_TRIG) {
+  if (ENABLE_IR_ENTRY_TRIG && IR_ENTRY_TRIG_PIN >= 0) {
     bool trig = (digitalRead(IR_ENTRY_TRIG_PIN) == LOW);
     if (trig != lastIrEntryTrig) {
       lastIrEntryTrig = trig;
@@ -364,7 +514,7 @@ void pollIrSensors() {
     }
   }
 
-  if (ENABLE_IR_ENTRY_SAFE) {
+  if (ENABLE_IR_ENTRY_SAFE && IR_ENTRY_SAFE_PIN >= 0) {
     bool safe = (digitalRead(IR_ENTRY_SAFE_PIN) == LOW);
     if (safe != lastIrEntrySafe) {
       lastIrEntrySafe = safe;
@@ -372,7 +522,7 @@ void pollIrSensors() {
     }
   }
 
-  if (ENABLE_IR_EXIT_TRIG) {
+  if (ENABLE_IR_EXIT_TRIG && IR_EXIT_TRIG_PIN >= 0) {
     bool trig = (digitalRead(IR_EXIT_TRIG_PIN) == LOW);
     if (trig != lastIrExitTrig) {
       lastIrExitTrig = trig;
@@ -380,7 +530,7 @@ void pollIrSensors() {
     }
   }
 
-  if (ENABLE_IR_EXIT_SAFE) {
+  if (ENABLE_IR_EXIT_SAFE && IR_EXIT_SAFE_PIN >= 0) {
     bool safe = (digitalRead(IR_EXIT_SAFE_PIN) == LOW);
     if (safe != lastIrExitSafe) {
       lastIrExitSafe = safe;
@@ -423,7 +573,8 @@ void pollSerialCommands() {
 
   if (cmd.equalsIgnoreCase("HELP")) {
     Serial.println("\n=== TẬP LỆNH TEST NHANH QUA SERIAL MONITOR ===");
-    Serial.println("  STATUS               : Xem trạng thái WiFi, MQTT, I2C, IR, Barrier");
+    Serial.println("  STATUS               : Xem trạng thái WiFi, MQTT, I2C, 4 Slot Flying Fish, Barrier");
+    Serial.println("  SLOT_TEST            : Đọc giá trị RAW và tỷ lệ lọc của 4 cảm biến Flying Fish");
     Serial.println("  SCAN:RFID-SEED-CAR-001: Giả lập quẹt thẻ RFID gửi lên Server");
     Serial.println("  OPEN_IN / CLOSE_IN   : Mở / Đóng Servo Cổng Vào (GPIO13)");
     Serial.println("  OPEN_OUT / CLOSE_OUT : Mở / Đóng Servo Cổng Ra (GPIO14)");
@@ -439,7 +590,22 @@ void pollSerialCommands() {
                   MQTT_SERVER, MQTT_PORT, mqtt.connected() ? "ĐÃ KẾT NỐI" : "CHƯA KẾT NỐI");
     Serial.printf("Barrier Vào (GPIO13): %s | Barrier Ra (GPIO14): %s\n",
                   barrierEntryOpen ? "MỞ" : "ĐÓNG", barrierExitOpen ? "MỞ" : "ĐÓNG");
-    Serial.printf("IR Cổng vào (GPIO34): %s\n", digitalRead(IR_ENTRY_TRIG_PIN) == LOW ? "CÓ XE (LOW)" : "TRỐNG (HIGH)");
+    for (int i = 0; i < SLOT_COUNT; i++) {
+      SlotFilterState &s = slotFilters[i];
+      Serial.printf("Slot %s (GPIO%d): RAW=%s | Ratio=%.2f | XacNhan=%s\n",
+                    s.code, s.pin, digitalRead(s.pin) == LOW ? "LOW" : "HIGH", s.ratio,
+                    s.confirmedOccupied ? "CO XE" : "TRONG");
+    }
+  }
+  else if (cmd.equalsIgnoreCase("SLOT_TEST")) {
+    for (int i = 0; i < SLOT_COUNT; i++) {
+      SlotFilterState &s = slotFilters[i];
+      Serial.printf("Slot %s (GPIO%d) -> RAW=%s, WindowSum=%u/%u (%.0f%%), Occupied=%s\n",
+                    s.code, s.pin, digitalRead(s.pin) == LOW ? "LOW(VatCan)" : "HIGH(Trong)",
+                    s.sum, s.count, s.ratio * 100.0f,
+                    s.confirmedOccupied ? "YES" : "NO");
+    }
+    publishSlotsTelemetry("MANUAL_TEST");
   }
   else if (cmd.startsWith("SCAN:")) {
     String uid = cmd.substring(5);
@@ -512,11 +678,12 @@ void setup() {
   lcdExit.backlight();
   updateLcdScreen(2, "=== BAI DO XE AI ===", "KHOI DONG CONG RA", "I2C ADDR: 0x26", "DANG KET NOI WIFI...");
 
-  // 2. Khởi tạo Cảm biến hồng ngoại IR
-  pinMode(IR_ENTRY_TRIG_PIN, INPUT);
-  pinMode(IR_ENTRY_SAFE_PIN, INPUT);
-  pinMode(IR_EXIT_TRIG_PIN, INPUT_PULLUP);
-  pinMode(IR_EXIT_SAFE_PIN, INPUT_PULLUP);
+  // 2. Khởi tạo 4 cảm biến vị trí đỗ MH-Sensor-Series (Flying Fish) — Input trực tiếp
+  for (int i = 0; i < SLOT_COUNT; i++) {
+    pinMode(slotFilters[i].pin, INPUT);
+  }
+  if (ENABLE_IR_ENTRY_TRIG && IR_ENTRY_TRIG_PIN >= 0) pinMode(IR_ENTRY_TRIG_PIN, INPUT_PULLUP);
+  if (ENABLE_IR_EXIT_TRIG && IR_EXIT_TRIG_PIN >= 0) pinMode(IR_EXIT_TRIG_PIN, INPUT_PULLUP);
 
   // 3. Khởi tạo 2 động cơ Servo Barrier (GPIO13 & GPIO14)
   ESP32PWM::allocateTimer(0);
@@ -537,6 +704,7 @@ void setup() {
 
   // 5. Kết nối WiFi
   WiFi.mode(WIFI_STA);
+  WiFi.setSleep(false);
   WiFi.setAutoReconnect(true);
   WiFi.begin(WIFI_SSID, WIFI_PASSWORD);
   Serial.printf("[WiFi] Đang kết nối tới '%s' ", WIFI_SSID);
@@ -559,7 +727,7 @@ void setup() {
 
   // 6. Cấu hình MQTT Client
   mqtt.setServer(MQTT_SERVER, MQTT_PORT);
-  mqtt.setBufferSize(512);
+  mqtt.setBufferSize(1024);
   mqtt.setCallback(onMqttMessage);
 
   Serial.println("[HỆ THỐNG] Gõ 'HELP' vào Serial Monitor (115200 baud) để xem các lệnh test nhanh!");
@@ -570,6 +738,7 @@ void loop() {
   mqtt.loop();
 
   pollRfidReader();
+  pollSlotFlyingFishSensors();
   pollIrSensors();
   pollBarrierAutoClose();
   pollSerialCommands();

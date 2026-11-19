@@ -101,6 +101,8 @@ export function ParkedVehiclesPage({ canWrite }: { canWrite: boolean }) {
                     columns={[
                         { label: "Biển số xe", render: (row) => row.licensePlate },
                         { label: "Loại xe", render: (row) => labels[row.vehicleType] ?? row.vehicleType },
+                        { label: "Chỗ đỗ", render: (row) => row.spaceCode ?? "—" },
+                        { label: "Khu vực", render: (row) => row.zoneName ?? "—" },
                         { label: "Giờ vào", render: (row) => dateTime(row.entryTime) },
                         { label: "Trạng thái", render: (row) => <Status value={row.status} /> },
                         {
@@ -131,6 +133,7 @@ export function ParkedVehiclesPage({ canWrite }: { canWrite: boolean }) {
                     <Stack spacing={2} sx={{ pt: 1 }}>
                         <Typography><strong>Biển số:</strong> {selected?.licensePlate ?? "—"}</Typography>
                         <Typography><strong>Loại xe:</strong> {selected ? labels[selected.vehicleType] ?? selected.vehicleType : "—"}</Typography>
+                        <Typography><strong>Vị trí:</strong> {[selected?.spaceCode, selected?.zoneName].filter(Boolean).join(" · ") || "—"}</Typography>
                         <Typography><strong>Giờ vào:</strong> {dateTime(selected?.entryTime)}</Typography>
                         <Typography><strong>Phí tạm tính:</strong> {quote.data ? money(quote.data.feeVnd) : "Đang tính…"}</Typography>
                         <QueryState pending={quote.isPending} error={quote.error} retry={quote.refetch} />

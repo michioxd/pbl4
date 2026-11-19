@@ -1,6 +1,6 @@
 import { z } from "zod";
 import { eq, ilike, count, desc, and, gte, lte, or } from "drizzle-orm";
-import { router, protectedProcedure, operatorProcedure, adminProcedure } from "../../trpc/trpc.ts";
+import { router, staffProcedure, operatorProcedure, adminProcedure } from "../../trpc/trpc.ts";
 import { gates, cameras, parkingLots, plateDetections } from "../../db/schema/index.ts";
 
 import { TRPCError } from "@trpc/server";
@@ -17,7 +17,7 @@ import { audit } from "../audit.ts";
 import { subscribeRfidProcess, type RfidProcessStatus } from "../sessions/rfid-events.ts";
 
 export const gatesRouter = router({
-    rfidStatus: protectedProcedure
+    rfidStatus: staffProcedure
         .input(z.object({ gateId: z.string().uuid() }))
         .subscription(async function* ({ input, signal }) {
             const abortSignal = signal ?? new AbortController().signal;
@@ -46,7 +46,7 @@ export const gatesRouter = router({
             }
         }),
 
-    preview: protectedProcedure.subscription(async function* ({ signal }) {
+    preview: staffProcedure.subscription(async function* ({ signal }) {
         const abortSignal = signal ?? new AbortController().signal;
         const queue: PlateDetectionEvent[] = [];
         let wake: (() => void) | undefined;
@@ -71,7 +71,7 @@ export const gatesRouter = router({
         }
     }),
 
-    list: protectedProcedure
+    list: staffProcedure
         .input(z.object({ search: z.string().optional(), page: z.number().int().min(1).default(1) }))
         .query(async ({ ctx, input }) => {
             const offset = (input.page - 1) * 20;
@@ -83,7 +83,7 @@ export const gatesRouter = router({
             return { items, total: Number(totals[0]?.total ?? 0) };
         }),
 
-    detections: protectedProcedure
+    detections: staffProcedure
         .input(
             z.object({
                 gateId: z.string().uuid().optional(),
@@ -167,7 +167,7 @@ export const gatesRouter = router({
             return { ok: true, id: gate.id };
         }),
 
-    cameras: protectedProcedure
+    cameras: staffProcedure
         .input(z.object({ gateId: z.string().uuid().optional() }))
         .query(async ({ ctx, input }) => {
             if (input.gateId) {
@@ -199,7 +199,7 @@ export const gatesRouter = router({
                 .limit(100);
         }),
 
-    stream: protectedProcedure.input(z.object({ cameraId: z.string().uuid() })).query(async ({ ctx, input }) => {
+    stream: staffProcedure.input(z.object({ cameraId: z.string().uuid() })).query(async ({ ctx, input }) => {
         const [camera] = await ctx.db.select().from(cameras).where(eq(cameras.id, input.cameraId));
         if (!camera?.isActive) throw new TRPCError({ code: "NOT_FOUND", message: "Không tìm thấy camera hoạt động" });
         return {

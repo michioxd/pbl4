@@ -1,4 +1,4 @@
-import { and, desc, eq, or, sql } from "drizzle-orm";
+import { and, desc, eq, isNull, or, sql } from "drizzle-orm";
 import { TRPCError } from "@trpc/server";
 import { db, type DB } from "../../db/client.ts";
 import {
@@ -9,6 +9,7 @@ import {
     parkingSessions,
     parkingSpaces,
     parkingZones,
+    payments,
     plateDetections,
     pricingRules,
     rfidTags,
@@ -17,8 +18,10 @@ import {
 import { deviceGateway } from "../../integrations/devices/gateway.ts";
 import { hardwareController } from "../../integrations/devices/hardware-controller.ts";
 import { resolvePlateDetection } from "../../integrations/ai/provider.ts";
+import type { DetectorWireEvent } from "../../integrations/ai/detector-ws.ts";
 import { calculateFeeVnd, type PricingSnapshot } from "./pricing.ts";
 import { publishRfidProcess } from "./rfid-events.ts";
+import { chargeSessionFromWallet, customerOwnerOf } from "../customer/wallet.ts";
 
 export const normalizePlate = (plate: string) => plate.toUpperCase().replace(/[^\p{L}\p{N}]/gu, "");
 export const validVietnamesePlate = (plate: string) => /^[1-9]\d[A-Z]{1,2}\d{4,5}$/.test(normalizePlate(plate));
@@ -96,6 +99,7 @@ export interface HandleRfidScanInput {
     gateId?: string;
     dbClient?: DB;
     userId?: string;
+    detection?: DetectorWireEvent;
 }
 
 export interface HandleRfidScanResult {
@@ -107,9 +111,157 @@ export interface HandleRfidScanResult {
     feeVnd: number | null;
     durationMinutes?: number | null;
     message: string;
+    awaitingPayment?: boolean;
+}
+
+async function exitCustomerVehicle({
+    dbClient,
+    input,
+    gateId,
+    sessionId,
+    capture,
+    rawPlate,
+    upperUid,
+    member,
+}: {
+    dbClient: DB;
+    input: HandleRfidScanInput;
+    gateId: string;
+    sessionId: string;
+    capture: DetectorWireEvent;
+    rawPlate: string;
+    upperUid: string;
+    member: boolean;
+}): Promise<HandleRfidScanResult> {
+    const [session] = await dbClient
+        .select()
+        .from(parkingSessions)
+        .where(eq(parkingSessions.id, sessionId))
+        .for("update");
+    if (!session || session.status === "COMPLETED" || session.status === "CANCELLED")
+        throw new TRPCError({ code: "CONFLICT", message: "Phiên đỗ xe đã kết thúc" });
+    const [camera] = await dbClient
+        .select({ id: cameras.id })
+        .from(cameras)
+        .where(and(eq(cameras.gateId, gateId), eq(cameras.isActive, true)))
+        .limit(1);
+    const displayBox = normalizeDetectorBox(capture);
+    const [evidence] = await dbClient
+        .insert(plateDetections)
+        .values({
+            externalEventId: capture.eventId,
+            cameraId: camera?.id,
+            gateId,
+            plateNumber: rawPlate,
+            confidence: String(capture.confidence ?? 0),
+            boundingBox: displayBox,
+            capturedAt: new Date(capture.timestamp),
+        })
+        .onConflictDoUpdate({
+            target: plateDetections.externalEventId,
+            set: { plateNumber: rawPlate, boundingBox: displayBox },
+        })
+        .returning({ id: plateDetections.id });
+
+    const exitTime = session.exitTime ?? new Date();
+    const durationMinutes = Math.max(0, Math.ceil((exitTime.getTime() - session.entryTime.getTime()) / 60000));
+    const snapshot = session.pricingSnapshot as PricingSnapshot | null;
+    if (!snapshot) throw new TRPCError({ code: "BAD_REQUEST", message: "Phiên đỗ xe không có bảng giá" });
+    const feeVnd =
+        session.exitTime && session.finalFeeVnd !== null
+            ? session.finalFeeVnd
+            : calculateFeeVnd(snapshot, durationMinutes);
+    const formattedFee = `${feeVnd.toLocaleString("vi-VN")} VND`;
+    const details = {
+        exitTime,
+        exitGateId: gateId,
+        exitDetectionId: evidence?.id ?? session.exitDetectionId,
+        calculatedFeeVnd: feeVnd,
+        finalFeeVnd: feeVnd,
+        updatedAt: new Date(),
+    };
+    const actor = { id: input.userId ?? null, username: input.userId ? "operator" : "system-rfid" };
+    const report = {
+        gateId,
+        direction: "EXIT" as const,
+        uid: upperUid,
+        member,
+        plate: rawPlate,
+        entryPlate: session.licensePlate,
+        feeVnd,
+        durationMinutes,
+    };
+
+    const charge = await chargeSessionFromWallet(dbClient, session, feeVnd, actor);
+    if (charge.outcome !== "PAID") {
+        await dbClient
+            .update(parkingSessions)
+            .set({ ...details, status: "AWAITING_PAYMENT" })
+            .where(eq(parkingSessions.id, session.id));
+        const message = `Khách đăng ký ${rawPlate}: số dư ví không đủ ${formattedFee}. Thu tại quầy (trang Phiên đỗ xe) hoặc chờ khách nạp ví, rồi quẹt lại thẻ.`;
+        await sendLcdMessage(dbClient, input.deviceId, gateId, "SO DU KHONG DU", formattedFee);
+        publishRfidProcess({
+            ...report,
+            accepted: false,
+            awaitingPayment: true,
+            message,
+            occurredAt: new Date().toISOString(),
+        });
+        return {
+            sessionId: session.id,
+            direction: "EXIT",
+            member,
+            plate: rawPlate,
+            entryPlate: session.licensePlate,
+            feeVnd,
+            durationMinutes,
+            message,
+            awaitingPayment: true,
+        };
+    }
+
+    await openBarrier(dbClient, input.deviceId, gateId, "EXIT", capture.eventId);
+    await dbClient
+        .update(parkingSessions)
+        .set({ ...details, status: "COMPLETED" })
+        .where(eq(parkingSessions.id, session.id));
+    if (session.spaceId)
+        await dbClient
+            .update(parkingSpaces)
+            .set({ status: "AVAILABLE", updatedAt: new Date() })
+            .where(eq(parkingSpaces.id, session.spaceId));
+    await dbClient.insert(auditLogs).values({
+        actorId: actor.id,
+        actorUsername: actor.username,
+        action: "SESSION_COMPLETED",
+        resourceType: "parking_session",
+        resourceId: session.id,
+        reason: `Chi phí: ${formattedFee} (Đã trừ ví), chúc thượng lộ bình an`,
+    });
+    await sendLcdMessage(dbClient, input.deviceId, gateId, "DA TRU VI:", formattedFee);
+    await hardwareController.refreshIdleDisplays().catch(() => {});
+    const message = `Chi phí: ${feeVnd.toLocaleString("vi-VN")} đ (Đã trừ ví), chúc thượng lộ bình an`;
+    publishRfidProcess({ ...report, accepted: true, message, occurredAt: new Date().toISOString() });
+    return {
+        sessionId: session.id,
+        direction: "EXIT",
+        member,
+        plate: rawPlate,
+        entryPlate: session.licensePlate,
+        feeVnd,
+        durationMinutes,
+        message,
+    };
 }
 
 export async function handleRfidScan(input: HandleRfidScanInput): Promise<HandleRfidScanResult> {
+    return (input.dbClient ?? db).transaction(async (tx) => {
+        await tx.execute(sql`SELECT pg_advisory_xact_lock(724104)`);
+        return processRfidScan({ ...input, dbClient: tx as unknown as DB });
+    });
+}
+
+async function processRfidScan(input: HandleRfidScanInput): Promise<HandleRfidScanResult> {
     const dbClient = input.dbClient ?? db;
     const cleanUid = input.uid.trim();
     const upperUid = cleanUid.toUpperCase();
@@ -173,9 +325,9 @@ export async function handleRfidScan(input: HandleRfidScanInput): Promise<Handle
     const nowIso = new Date().toISOString();
 
     // 4. Nhận diện biển số từ Camera
-    let capture;
+    let capture: DetectorWireEvent;
     try {
-        capture = await resolvePlateDetection(direction === "ENTRY" ? "entry" : "exit");
+        capture = input.detection ?? (await resolvePlateDetection(direction === "ENTRY" ? "entry" : "exit"));
     } catch (err) {
         const errorMsg = (err as Error).message ?? "Không nhận diện được biển số trước camera";
         await sendLcdMessage(dbClient, input.deviceId, gateId, "BIEN SO KHONG", "HOP LE");
@@ -215,12 +367,38 @@ export async function handleRfidScan(input: HandleRfidScanInput): Promise<Handle
     }
 
     if (direction === "ENTRY") {
-        // Kiểm tra xem biển số này có thuộc xe đã đăng ký không
+        // Kiểm tra xem biển số này có thuộc xe đã đăng ký không (bỏ qua xe khách đã tự xóa)
         const [plateRegisteredVehicle] = await dbClient
             .select()
             .from(vehicles)
-            .where(and(eq(vehicles.normalizedPlate, normalizedPlate), eq(vehicles.status, "ACTIVE")))
+            .where(
+                and(
+                    eq(vehicles.normalizedPlate, normalizedPlate),
+                    eq(vehicles.status, "ACTIVE"),
+                    isNull(vehicles.ownerRemovedAt),
+                ),
+            )
             .limit(1);
+
+        const [registeredTag] = plateRegisteredVehicle
+            ? await dbClient
+                  .select({ id: rfidTags.id })
+                  .from(rfidTags)
+                  .where(and(eq(rfidTags.vehicleId, plateRegisteredVehicle.id), eq(rfidTags.isActive, true)))
+                  .limit(1)
+            : [];
+
+        const customerOwnerId = plateRegisteredVehicle
+            ? await customerOwnerOf(dbClient, plateRegisteredVehicle.id)
+            : null;
+
+        // Xe của khách hàng tự đăng ký nhưng chưa được cấp thẻ RFID riêng có thể dùng thẻ vãng lai bất kỳ
+        const customerSelfRegisteredWithoutTag =
+            plateRegisteredVehicle &&
+            !cardRegisteredVehicle &&
+            !tag &&
+            !registeredTag &&
+            Boolean(customerOwnerId);
 
         // Kiểm tra xem xe này hoặc thẻ này đã ở bên trong bãi chưa
         const [alreadyParked] = await dbClient
@@ -244,7 +422,9 @@ export async function handleRfidScan(input: HandleRfidScanInput): Promise<Handle
         // Kiểm tra tính khớp của TH1 (Đã đăng ký) và TH2 (Chưa đăng ký):
         // - Nếu xe đã ở bên trong, hoặc xe đã đăng ký nhưng quẹt thẻ không khớp, hoặc thẻ của xe khác -> từ chối: "xin vui lòng nhận thẻ khác"
         const wrongCardForRegisteredPlate =
-            plateRegisteredVehicle && (!cardRegisteredVehicle || cardRegisteredVehicle.id !== plateRegisteredVehicle.id);
+            plateRegisteredVehicle &&
+            !customerSelfRegisteredWithoutTag &&
+            (!cardRegisteredVehicle || cardRegisteredVehicle.id !== plateRegisteredVehicle.id);
         const memberCardUsedByVisitor = !plateRegisteredVehicle && Boolean(cardRegisteredVehicle);
 
         if (alreadyParked || wrongCardForRegisteredPlate || memberCardUsedByVisitor) {
@@ -262,7 +442,7 @@ export async function handleRfidScan(input: HandleRfidScanInput): Promise<Handle
                 gateId,
                 direction: "ENTRY",
                 uid: upperUid,
-                member: Boolean(plateRegisteredVehicle || cardRegisteredVehicle),
+                member: Boolean(cardRegisteredVehicle),
                 plate: rawPlate,
                 entryPlate: cardRegisteredVehicle?.licensePlate ?? plateRegisteredVehicle?.licensePlate ?? rawPlate,
                 feeVnd: null,
@@ -270,9 +450,13 @@ export async function handleRfidScan(input: HandleRfidScanInput): Promise<Handle
                 message: rejectMsg,
                 occurredAt: nowIso,
             });
-            throw new TRPCError({ code: "CONFLICT", message: rejectMsg });
+            throw new TRPCError({
+                code: wrongCardForRegisteredPlate || memberCardUsedByVisitor ? "BAD_REQUEST" : "CONFLICT",
+                message: rejectMsg,
+            });
         }
 
+        const isMemberCard = Boolean(cardRegisteredVehicle);
         const isRegistered = Boolean(plateRegisteredVehicle);
         const vehicleType = plateRegisteredVehicle?.vehicleType ?? "CAR";
 
@@ -350,7 +534,7 @@ export async function handleRfidScan(input: HandleRfidScanInput): Promise<Handle
                     pricingRuleId: rule.id,
                     pricingSnapshot: snapshotOf(rule),
                     calculatedFeeVnd: 0,
-                    finalFeeVnd: isRegistered ? 0 : null,
+                    finalFeeVnd: isRegistered && !customerOwnerId ? 0 : null,
                     notes: `RFID:${upperUid}`,
                     createdBy: input.userId ?? null,
                 })
@@ -378,7 +562,7 @@ export async function handleRfidScan(input: HandleRfidScanInput): Promise<Handle
             gateId,
             direction: "ENTRY",
             uid: upperUid,
-            member: isRegistered,
+            member: isMemberCard,
             plate: rawPlate,
             entryPlate: rawPlate,
             feeVnd: null,
@@ -390,7 +574,7 @@ export async function handleRfidScan(input: HandleRfidScanInput): Promise<Handle
         return {
             sessionId: sessionResult!.id,
             direction: "ENTRY",
-            member: isRegistered,
+            member: isMemberCard,
             plate: rawPlate,
             entryPlate: rawPlate,
             feeVnd: null,
@@ -494,6 +678,20 @@ export async function handleRfidScan(input: HandleRfidScanInput): Promise<Handle
             throw new TRPCError({
                 code: "BAD_REQUEST",
                 message: `Biển số xe không khớp với lúc vào (${activeSession.licensePlate})`,
+            });
+        }
+
+        // Nếu xe thuộc tài khoản khách hàng (CUSTOMER), tự động trừ phí vào ví của khách hàng
+        if (await customerOwnerOf(dbClient, activeSession.vehicleId)) {
+            return exitCustomerVehicle({
+                dbClient,
+                input,
+                gateId,
+                sessionId: activeSession.id,
+                capture,
+                rawPlate,
+                upperUid,
+                member: Boolean(cardRegisteredVehicle),
             });
         }
 
