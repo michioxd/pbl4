@@ -130,7 +130,8 @@ struct Result
 };
 Result results[CACHE_SIZE];
 Preferences preferences;
-LiquidCrystal_I2C lcdEntry(0x27, 16, 2), lcdExit(0x26, 16, 2);
+constexpr uint8_t LCD_ENTRY_ADDRESS = 0x27, LCD_EXIT_ADDRESS = 0x26;
+LiquidCrystal_I2C lcdEntry(LCD_ENTRY_ADDRESS, 16, 2), lcdExit(LCD_EXIT_ADDRESS, 16, 2);
 MFRC522 rfid(5, 4);
 esp_mqtt_client_handle_t mqtt = nullptr;
 QueueHandle_t commands;
@@ -992,6 +993,14 @@ void setup()
       slot.since = millis();
     }
   Wire.begin(21, 22);
+  for (uint8_t address : {LCD_ENTRY_ADDRESS, LCD_EXIT_ADDRESS})
+  {
+    Wire.beginTransmission(address);
+    uint8_t error = Wire.endTransmission();
+    Serial.printf("LCD1602 %s (I2C 0x%02X): %s (I2C status %u)\n",
+                  address == LCD_ENTRY_ADDRESS ? "ENTRY" : "EXIT", address,
+                  error == 0 ? "DETECTED" : "NOT DETECTED", error);
+  }
   for (LiquidCrystal_I2C *lcd : {&lcdEntry, &lcdExit})
   {
     lcd->init();
@@ -1075,8 +1084,18 @@ void setup()
   config.buffer_size = MAX_COMMAND_BYTES;
   config.task_stack = 6144;
   mqtt = esp_mqtt_client_init(&config);
+  WiFi.onEvent([](WiFiEvent_t event, WiFiEventInfo_t info)
+  {
+    if (event == ARDUINO_EVENT_WIFI_STA_CONNECTED)
+      Serial.println("WiFi: connected to access point, waiting for IP");
+    else if (event == ARDUINO_EVENT_WIFI_STA_GOT_IP)
+      Serial.printf("WiFi: connected, IP: %s\n", IPAddress(info.got_ip.ip_info.ip.addr).toString().c_str());
+    else if (event == ARDUINO_EVENT_WIFI_STA_DISCONNECTED)
+      Serial.printf("WiFi: disconnected (reason %u), reconnecting\n", info.wifi_sta_disconnected.reason);
+  });
   WiFi.mode(WIFI_STA);
   WiFi.setAutoReconnect(true);
+  Serial.printf("WiFi: connecting to %s\n", WIFI_SSID);
   WiFi.begin(WIFI_SSID, WIFI_PASSWORD);
   configTime(0, 0, "pool.ntp.org", "time.nist.gov");
   mqttStarted = mqtt && esp_mqtt_client_register_event(mqtt, MQTT_EVENT_ANY, mqttEvent, nullptr) == ESP_OK && esp_mqtt_client_start(mqtt) == ESP_OK;

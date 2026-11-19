@@ -5,13 +5,13 @@
 #include "config.local.h"
 #endif
 #ifndef WIFI_SSID
-#define WIFI_SSID "nekodium"
+#define WIFI_SSID "ITF Da Nang"
 #endif
 #ifndef WIFI_PASSWORD
-#define WIFI_PASSWORD "8877665544332211"
+#define WIFI_PASSWORD "itfdanang"
 #endif
 #ifndef MQTT_URL
-#define MQTT_URL "mqtt://192.168.2.104:1883"
+#define MQTT_URL "mqtt://172.31.99.98:1883"
 #endif
 #ifndef MQTT_USERNAME
 #define MQTT_USERNAME "mqttuser"
