@@ -168,8 +168,8 @@ export declare const devicesRouter: import("@trpc/server").TRPCBuiltRouter<{
         input: {
             slotIndex: number;
             occupied?: boolean | undefined;
-            distanceCm?: number | undefined;
             forceConfirm?: boolean | undefined;
+            distanceCm?: number | undefined;
         };
         output: import("../../integrations/devices/hardware-controller.ts").SlotSensorState | undefined;
         meta: object;

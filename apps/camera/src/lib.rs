@@ -100,7 +100,11 @@ fn start_camera_producers(relay: &std::sync::Arc<relay::Relay>) {
                     command.args(["-f", "dshow", "-i"]);
                     command.arg(format!("video={device}"));
                 } else {
-                    command.args(["-rw_timeout", "5000000", "-i"]);
+                    // Bound probing so a complete JPEG does not wait for another capture.
+                    command.args([
+                        "-rw_timeout", "5000000", "-f", "mpjpeg",
+                        "-analyzeduration", "0", "-probesize", "32", "-fpsprobesize", "0", "-i",
+                    ]);
                     command.arg(&relay.config.cameras[&id].source_url);
                 }
                 if mode == config::CameraMode::Demo {
@@ -110,7 +114,7 @@ fn start_camera_producers(relay: &std::sync::Arc<relay::Relay>) {
                     command.args(["-an", "-c:v", "copy"]);
                 }
                 let mut child = match command
-                    .args(["-f", "image2pipe", "pipe:1"])
+                    .args(["-map", "0:v:0", "-flush_packets", "1", "-f", "data", "pipe:1"])
                     .stdout(std::process::Stdio::piped())
                     .stderr(std::process::Stdio::inherit())
                     .kill_on_drop(true)

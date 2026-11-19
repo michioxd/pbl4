@@ -8,8 +8,14 @@ export type RfidProcessStatus = {
     feeVnd: number | null;
     durationMinutes?: number | null;
     accepted: boolean;
+    awaitingPayment?: boolean;
+    sessionId?: string;
     message: string;
     occurredAt: string;
+    snapshotUrl?: string | null;
+    boundingBox?: unknown;
+    entrySnapshotUrl?: string | null;
+    entryBoundingBox?: unknown;
 };
 export declare function subscribeRfidProcess(listener: (event: RfidProcessStatus) => void): () => void;
 export declare function publishRfidProcess(event: RfidProcessStatus): void;

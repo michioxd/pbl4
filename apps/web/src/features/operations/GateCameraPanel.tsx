@@ -90,10 +90,39 @@ export function GateCameraPanel({
     const [cameraChoice, setCameraChoice] = useState("");
     const [rfidInput, setRfidInput] = useState("");
 
-    const [cameraSource, setCameraSource] = useState<"relay" | "webcam" | "esp32" | "off">("webcam");
-    const [hasAutoSelectedRelay, setHasAutoSelectedRelay] = useState(false);
-    const [esp32Url, setEsp32Url] = useState("http://192.168.1.50:81/stream");
-    const [activeEsp32Url, setActiveEsp32Url] = useState("http://192.168.1.50:81/stream");
+    const defaultCameraId =
+        direction === "EXIT"
+            ? "40000000-0000-0000-0000-000000000002"
+            : "40000000-0000-0000-0000-000000000001";
+    const defaultEsp32Url =
+        direction === "EXIT" ? "http://192.168.1.51:81/stream" : "http://192.168.1.50:81/stream";
+
+    const [cameraSource, setCameraSource] = useState<"relay" | "webcam" | "esp32" | "off">(() => {
+        try {
+            const saved = window.localStorage.getItem(`pbl4_cam_src_${direction}`);
+            if (saved === "relay" || saved === "webcam" || saved === "esp32" || saved === "off") {
+                return saved;
+            }
+        } catch {
+            // ignore storage errors
+        }
+        return "webcam";
+    });
+    const [hasAutoSelectedRelay, setHasAutoSelectedRelay] = useState(() => {
+        try {
+            return !!window.localStorage.getItem(`pbl4_cam_src_${direction}`);
+        } catch {
+            return false;
+        }
+    });
+    const [esp32Url, setEsp32Url] = useState(() => {
+        try {
+            return window.localStorage.getItem(`pbl4_cam_url_${direction}`) || defaultEsp32Url;
+        } catch {
+            return defaultEsp32Url;
+        }
+    });
+    const [activeEsp32Url, setActiveEsp32Url] = useState(() => normalizeEsp32InputUrl(esp32Url));
     const [localStream, setLocalStream] = useState<MediaStream | null>(null);
     const [autoDetect, setAutoDetect] = useState(direction === "ENTRY");
     const [isDetecting, setIsDetecting] = useState(false);
@@ -214,6 +243,14 @@ export function GateCameraPanel({
     ];
     const latest = mergedDetections.find((d) => !camera || d.cameraId === camera.id);
 
+    useEffect(() => {
+        try {
+            window.localStorage.setItem(`pbl4_cam_src_${direction}`, cameraSource);
+        } catch {
+            // ignore
+        }
+    }, [cameraSource, direction]);
+
     const detectorStatus = useQuery({
         queryKey: ["detector-status"],
         queryFn: async () => {
@@ -225,7 +262,7 @@ export function GateCameraPanel({
             }
             return { status: "offline" };
         },
-        refetchInterval: 3000,
+        refetchInterval: 2500,
     });
 
     useEffect(() => {
@@ -257,30 +294,39 @@ export function GateCameraPanel({
     const applyEsp32Url = (rawUrl: string) => {
         const normalized = normalizeEsp32InputUrl(rawUrl);
         setActiveEsp32Url(normalized);
-        const targetCameraId =
-            camera?.id ||
-            (direction === "EXIT"
-                ? "40000000-0000-0000-0000-000000000002"
-                : "40000000-0000-0000-0000-000000000001");
+        try {
+            window.localStorage.setItem(`pbl4_cam_url_${direction}`, rawUrl);
+        } catch {
+            // ignore
+        }
+        const targetCameraId = camera?.id || defaultCameraId;
+        fetch("/detector/switch", {
+            method: "POST",
+            headers: { "Content-Type": "application/json" },
+            body: JSON.stringify({ stream: normalized, camera_id: targetCameraId }),
+        }).catch(() => {});
+    };
+
+    useEffect(() => {
+        const targetCameraId = camera?.id || defaultCameraId;
+        if (cameraSource === "esp32") {
+            const timer = setTimeout(() => {
+                applyEsp32Url(esp32Url);
+            }, 300);
+            return () => clearTimeout(timer);
+        }
         fetch("/detector/switch", {
             method: "POST",
             headers: { "Content-Type": "application/json" },
             body: JSON.stringify({ stream: "", camera_id: targetCameraId }),
         }).catch(() => {});
-    };
-
-    useEffect(() => {
-        if (cameraSource === "esp32") {
-            const timer = setTimeout(() => {
-                applyEsp32Url(esp32Url);
-            }, 350);
-            return () => clearTimeout(timer);
-        }
-    }, [cameraSource, esp32Url, camera?.id]);
+    }, [cameraSource, esp32Url, camera?.id, defaultCameraId]);
 
     async function triggerDetection(snapshotBase64?: string | null) {
         if (isDetectingRef.current) return;
-        const snap = snapshotBase64 || previewRef.current?.captureSnapshot() || "";
+        const snap =
+            snapshotBase64 ||
+            (cameraSource === "esp32" ? "" : previewRef.current?.captureSnapshot() || "");
         if ((cameraSource === "webcam" || cameraSource === "relay") && !snap) {
             if (snapshotBase64 === undefined) {
                 setDetectMessage("Chưa nhận được khung hình từ camera. Hãy đảm bảo webcam đang hoạt động.");
@@ -289,10 +335,6 @@ export function GateCameraPanel({
         }
         if (cameraSource === "off") return;
 
-        const defaultCameraId =
-            direction === "EXIT"
-                ? "40000000-0000-0000-0000-000000000002"
-                : "40000000-0000-0000-0000-000000000001";
         const targetCameraId = camera?.id || defaultCameraId;
 
         isDetectingRef.current = true;
@@ -384,6 +426,8 @@ export function GateCameraPanel({
         if (cameraSource === "esp32" && !activeEsp32Url) return;
         if (detectorStatus.data?.status !== "online" || detectorStatus.data?.ai_engine !== "yolov5") return;
 
+        const intervalMs = direction === "EXIT" ? 1700 : 1400;
+        const initialDelayMs = direction === "EXIT" ? 1400 : 900;
         let active = true;
         let timerId = 0;
         const tick = async () => {
@@ -392,15 +436,15 @@ export function GateCameraPanel({
                 await triggerDetection("");
             }
             if (active) {
-                timerId = window.setTimeout(tick, 1500);
+                timerId = window.setTimeout(tick, intervalMs);
             }
         };
-        timerId = window.setTimeout(tick, 1000);
+        timerId = window.setTimeout(tick, initialDelayMs);
         return () => {
             active = false;
             window.clearTimeout(timerId);
         };
-    }, [cameraSource, autoDetect, localStream, activeEsp32Url, camera?.id, detectorStatus.data?.status, detectorStatus.data?.ai_engine]);
+    }, [cameraSource, autoDetect, localStream, activeEsp32Url, camera?.id, direction, detectorStatus.data?.status, detectorStatus.data?.ai_engine]);
 
     const tapRfid = useMutation({
         mutationFn: async () => {
@@ -543,7 +587,11 @@ export function GateCameraPanel({
                                 color="primary"
                                 exclusive
                                 value={cameraSource}
-                                onChange={(_, next) => next && setCameraSource(next)}
+                                onChange={(_, next) => {
+                                    if (!next) return;
+                                    setCameraSource(next);
+                                    if (next === "esp32") setAutoDetect(true);
+                                }}
                                 sx={{ width: "100%" }}
                             >
                                 <ToggleButton value="relay" sx={{ flex: 1, textTransform: "none", py: 0.75 }}>
@@ -566,10 +614,10 @@ export function GateCameraPanel({
                                 <TextField
                                     fullWidth
                                     size="small"
-                                    label="Đường dẫn Stream ESP32-CAM (MJPEG)"
+                                    label={`Đường dẫn ESP32-CAM (${direction === "EXIT" ? "Cổng ra" : "Cổng vào"})`}
                                     value={esp32Url}
                                     onChange={(e) => setEsp32Url(e.target.value)}
-                                    helperText="Ví dụ: http://192.168.1.50:81/stream (hoặc chỉ nhập IP 192.168.1.50)"
+                                    helperText={`Mặc định ${direction === "EXIT" ? "Cổng ra: 192.168.1.51" : "Cổng vào: 192.168.1.50"} — Hỗ trợ chỉ nhập IP hoặc :81/stream`}
                                 />
                                 <Button
                                     variant="outlined"
@@ -588,7 +636,7 @@ export function GateCameraPanel({
                 <CameraPreview
                     ref={previewRef}
                     key={`${camera?.id ?? direction}-${cameraSource}`}
-                    cameraId={camera?.id ?? "40000000-0000-0000-0000-000000000001"}
+                    cameraId={camera?.id ?? defaultCameraId}
                     streamUrl={cameraSource === "relay" ? relayStreamUrl : null}
                     stream={cameraSource === "webcam" ? localStream : null}
                     mjpegUrl={cameraSource === "esp32" ? activeEsp32Url : null}
@@ -634,7 +682,13 @@ export function GateCameraPanel({
                                     ? "🟢 AI Detector WS & Rust Relay"
                                     : detectorStatus.data?.status === "online" &&
                                         detectorStatus.data?.ai_engine === "yolov5"
-                                      ? "🟢 AI Detector: Sẵn sàng"
+                                      ? (() => {
+                                            const cid = camera?.id || defaultCameraId;
+                                            const fpsVal = detectorStatus.data?.cameras?.[cid]?.fps;
+                                            return cameraSource === "esp32" && typeof fpsVal === "number" && fpsVal > 0
+                                                ? `🟢 AI Detector: Sẵn sàng • ${fpsVal.toFixed(1)} FPS`
+                                                : "🟢 AI Detector: Sẵn sàng";
+                                        })()
                                       : detectorStatus.data?.status === "online"
                                         ? "🟡 AI: Đang nạp mô hình..."
                                         : "⚪ AI Detector HTTP: Chưa bật"

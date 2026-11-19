@@ -468,14 +468,15 @@ export function DevicesPage({ canWrite }: { canWrite: boolean }) {
                         <Card variant="outlined">
                             <CardContent>
                                 <Stack spacing={1.5}>
-                                    <Stack direction="row" spacing={1} sx={{ alignItems: "center" }}>
+                                    <Stack direction="row" spacing={1} sx={{ alignItems: "center", flexWrap: "wrap" }}>
                                         <DirectionsCarIcon color="primary" />
                                         <Typography variant="subtitle1" sx={{ fontWeight: 700 }}>
-                                            Cảm biến tại 4 Slot bên trong (Lọc trung bình trượt 5 mẫu thực tế)
+                                            4 Cảm biến Slot MH-Sensor-Series (Flying Fish — Chống nhiễu 2 tầng)
                                         </Typography>
+                                        <Chip size="small" variant="outlined" color="info" label="GPIO 32 • 33 • 34 • 35" />
                                     </Stack>
                                     <Typography variant="body2" color="text.secondary">
-                                        Khi cảm biến ở 4 slot bên trong nhận tín hiệu, hệ thống lấy trung bình trượt 5 mẫu liên tiếp (ngưỡng xác nhận ≥ 0.60 là CÓ XE, ≤ 0.40 là TRỐNG) để chống nhiễu phần cứng và tự động ghi log khi đổi trạng thái.
+                                        Cảm biến hồng ngoại Flying Fish (VCC 3.3V, GND, OUT Active LOW). ESP32 lấy mẫu mỗi 50ms trên cửa sổ 20 mẫu (1 giây) kết hợp bộ lọc giữ ổn định ≥ 2.5 giây để loại bỏ hoàn toàn nhiễu khi có người đi ngang qua (không phải xe đậu), đồng thời hỗ trợ kiểm thử nhanh trung bình trượt 5 mẫu tại giao diện.
                                     </Typography>
                                     <Grid container spacing={2}>
                                         {slotList.map((slot) => (
@@ -484,24 +485,37 @@ export function DevicesPage({ canWrite }: { canWrite: boolean }) {
                                                     sx={{
                                                         p: 1.5,
                                                         border: 1,
-                                                        borderColor: slot.occupied ? "warning.main" : "divider",
+                                                        borderColor: slot.occupied
+                                                            ? "warning.main"
+                                                            : slot.pending
+                                                              ? "info.main"
+                                                              : "divider",
                                                         borderRadius: 1.5,
                                                         bgcolor: slot.occupied ? "action.selected" : "background.paper",
                                                     }}
                                                 >
                                                     <Stack
                                                         direction="row"
-                                                        sx={{ justifyContent: "space-between", alignItems: "center", mb: 1 }}
+                                                        sx={{ justifyContent: "space-between", alignItems: "center", mb: 0.75 }}
                                                     >
                                                         <Typography variant="subtitle1" sx={{ fontWeight: 700 }}>
                                                             Slot {slot.code}
                                                         </Typography>
                                                         <Chip
                                                             size="small"
-                                                            color={slot.occupied ? "warning" : "success"}
-                                                            label={slot.occupied ? "ĐÃ CÓ XE" : "TRỐNG"}
+                                                            color={slot.occupied ? "warning" : slot.pending ? "info" : "success"}
+                                                            label={
+                                                                slot.occupied
+                                                                    ? "ĐÃ CÓ XE"
+                                                                    : slot.pending
+                                                                      ? "ĐANG LỌC NHIỄU"
+                                                                      : "TRỐNG"
+                                                            }
                                                         />
                                                     </Stack>
+                                                    <Typography variant="caption" color="text.secondary" sx={{ display: "block" }}>
+                                                        Cảm biến: <strong>Flying Fish GPIO {slot.pin ?? 31 + slot.slotIndex}</strong>
+                                                    </Typography>
                                                     <Typography variant="caption" color="text.secondary" sx={{ display: "block" }}>
                                                         Trung bình mẫu: <strong>{(slot.average * 100).toFixed(0)}%</strong> (
                                                         [{slot.samples.join(", ")}])

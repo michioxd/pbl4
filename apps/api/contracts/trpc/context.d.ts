@@ -4,16 +4,18 @@ import type { IncomingMessage } from "node:http";
 import type { CreateExpressContextOptions } from "@trpc/server/adapters/express";
 export declare const SESSION_COOKIE = "session";
 export declare const hashSessionToken: (token: string) => string;
-export interface SessionUser {
+export interface AuthUser {
     id: string;
     username: string;
     fullName: string;
-    role: "ADMIN" | "OPERATOR" | "VIEWER";
+    role: "ADMIN" | "OPERATOR" | "VIEWER" | "CUSTOMER";
 }
+export type SessionUser = AuthUser;
 export interface Context {
     db: typeof db;
-    user: SessionUser | null;
+    user: AuthUser | null;
     sessionHash: string | null;
+    clientIp?: string;
     req: Request;
     resHeaders: Headers;
 }

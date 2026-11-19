@@ -17,6 +17,16 @@ static_assert(sizeof(DEFAULT_AP_PASSWORD) >= 9 && sizeof(DEFAULT_AP_PASSWORD) <=
 #define WEBUI_USERNAME "admin"
 #define WEBUI_PASSWORD "admin"
 
+#if defined(CAMERA_ROLE_EXIT)
+#define CAMERA_ROLE_NAME "EXIT"
+#define CAMERA_AP_PREFIX "ESP32-CAM-EXIT"
+#define CAMERA_DEFAULT_ID "40000000-0000-0000-0000-000000000002"
+#else
+#define CAMERA_ROLE_NAME "ENTRY"
+#define CAMERA_AP_PREFIX "ESP32-CAM-ENTRY"
+#define CAMERA_DEFAULT_ID "40000000-0000-0000-0000-000000000001"
+#endif
+
 struct Network
 {
     char ap[33], apPass[64], sta[33], staPass[64], webUser[33], webPass[64];
@@ -34,7 +44,8 @@ static Preferences imagePrefs;
 static WebServer web(80);
 static SemaphoreHandle_t cameraLock;
 static bool ready = false, psram = false, night = false, flash = false, pending = false;
-static int selectedSize = 1, quality = 12, flashBrightness = 255;
+static int selectedSize = 3, quality = 10, flashBrightness = 255;
+static std::atomic<uint32_t> streamFpsTenths{0};
 struct CameraSettings
 {
     int resolution, quality, flashBrightness;
@@ -238,7 +249,9 @@ static void status()
         return;
     String body;
     body.reserve(900);
-    body = "{\"ap_ssid\":" + json(network.ap) + ",\"sta_ssid\":" + json(network.sta);
+    body = "{\"camera_role\":" + json(CAMERA_ROLE_NAME) + ",\"camera_id\":" + json(CAMERA_DEFAULT_ID);
+    body += ",\"fps\":" + String(streamFpsTenths.load(std::memory_order_relaxed) / 10.0f, 1);
+    body += ",\"ap_ssid\":" + json(network.ap) + ",\"sta_ssid\":" + json(network.sta);
     body += ",\"web_username\":" + json(network.webUser);
     body += ",\"ap_ip\":" + json(WiFi.softAPIP().toString().c_str());
     body += ",\"sta_ip\":" + json(WiFi.localIP().toString().c_str());
@@ -494,13 +507,17 @@ static esp_err_t stream(httpd_req_t *request)
         return ESP_FAIL;
     struct StreamActivity {
         StreamActivity() { streamActive.store(true, std::memory_order_relaxed); }
-        ~StreamActivity() { streamActive.store(false, std::memory_order_relaxed); }
+        ~StreamActivity() {
+            streamActive.store(false, std::memory_order_relaxed);
+            streamFpsTenths.store(0, std::memory_order_relaxed);
+        }
     } activity;
     httpd_resp_set_type(request, "multipart/x-mixed-replace;boundary=frame");
     httpd_resp_set_hdr(request, "Cache-Control", "no-store");
     httpd_resp_set_hdr(request, "Access-Control-Allow-Origin", "*");
-    // ponytail: one viewer avoids competing frame consumers; use an external relay for fan-out.
     bool firstFrame = true;
+    uint32_t fpsWindowStart = millis();
+    uint32_t fpsWindowFrames = 0;
     while (true)
     {
         if (xSemaphoreTake(cameraLock, pdMS_TO_TICKS(1000)) != pdTRUE)
@@ -523,8 +540,44 @@ static esp_err_t stream(httpd_req_t *request)
         xSemaphoreGive(cameraLock);
         if (result != ESP_OK)
             return result;
-        vTaskDelay(1);
+        fpsWindowFrames++;
+        const uint32_t nowMs = millis();
+        const uint32_t elapsed = nowMs - fpsWindowStart;
+        if (elapsed >= 1000)
+        {
+            streamFpsTenths.store(static_cast<uint32_t>((fpsWindowFrames * 10000UL) / elapsed), std::memory_order_relaxed);
+            fpsWindowFrames = 0;
+            fpsWindowStart = nowMs;
+        }
+        taskYIELD();
     }
+}
+
+static void captureSnapshot()
+{
+    if (!ready)
+    {
+        web.sendHeader("Access-Control-Allow-Origin", "*");
+        web.send(503, "text/plain", "Camera unavailable");
+        return;
+    }
+    if (xSemaphoreTake(cameraLock, pdMS_TO_TICKS(1000)) != pdTRUE)
+    {
+        web.send(503, "text/plain", "Camera busy");
+        return;
+    }
+    camera_fb_t *frame = esp_camera_fb_get();
+    if (!frame)
+    {
+        xSemaphoreGive(cameraLock);
+        web.send(500, "text/plain", "Capture failed");
+        return;
+    }
+    web.sendHeader("Access-Control-Allow-Origin", "*");
+    web.sendHeader("Cache-Control", "no-store");
+    web.send_P(200, "image/jpeg", reinterpret_cast<const char *>(frame->buf), frame->len);
+    esp_camera_fb_return(frame);
+    xSemaphoreGive(cameraLock);
 }
 
 static void initCamera()
@@ -602,6 +655,8 @@ void setup()
         flashBrightness = capture.flashBrightness;
         flash = capture.flash;
     }
+    if (!psram && selectedSize > 1)
+        selectedSize = 1;
     if (cameraLock)
         initCamera();
     setFlash(flash, flashBrightness);
@@ -613,7 +668,7 @@ void setup()
         !memchr(network.webPass, 0, sizeof(network.webPass)) || !network.webPass[0])
     {
         network = {};
-        snprintf(network.ap, sizeof(network.ap), "ESP32-CAM-%06X", static_cast<unsigned>(ESP.getEfuseMac() & 0xffffff));
+        snprintf(network.ap, sizeof(network.ap), "%s-%06X", CAMERA_AP_PREFIX, static_cast<unsigned>(ESP.getEfuseMac() & 0xffffff));
         snprintf(network.apPass, sizeof(network.apPass), "%s", DEFAULT_AP_PASSWORD);
         snprintf(network.sta, sizeof(network.sta), "%s", WIFI_SSID);
         snprintf(network.staPass, sizeof(network.staPass), "%s", WIFI_PASSWORD);
@@ -634,6 +689,7 @@ void setup()
     web.collectHeaders(headers, 1);
     web.on("/", HTTP_GET, []
            { if (authorized()) web.send_P(200, "text/html; charset=utf-8", WEB_UI); });
+    web.on("/capture", HTTP_GET, captureSnapshot);
     web.on("/api/status", HTTP_GET, status);
     web.on("/api/camera", HTTP_POST, configureCamera);
     web.on("/api/image", HTTP_POST, configureImage);

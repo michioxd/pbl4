@@ -26,7 +26,9 @@ export function SettingsPage({ canWrite }: { canWrite: boolean }) {
         [additionalFee, setAdditionalFee] = useState(3000),
         [additionalMinutes, setAdditionalMinutes] = useState(60);
     const [siteNameDraft, setSiteName] = useState<string>(),
-        [contactPhoneDraft, setContactPhone] = useState<string>();
+        [contactPhoneDraft, setContactPhone] = useState<string>(),
+        [entryAutoCloseDraft, setEntryAutoClose] = useState<number>(),
+        [exitAutoCloseDraft, setExitAutoClose] = useState<number>();
     const parking = useQuery({ queryKey: ["settings-parking"], queryFn: () => api.parking.get.query() });
     const gates = useQuery({ queryKey: ["settings-gates"], queryFn: () => api.gates.list.query({ page: 1 }) });
     const pricing = useQuery({
@@ -54,6 +56,22 @@ export function SettingsPage({ canWrite }: { canWrite: boolean }) {
         typeof preferenceValue.contactPhone === "string"
             ? preferenceValue.contactPhone
             : "");
+    const entryAutoClose =
+        entryAutoCloseDraft ??
+        (typeof preferenceValue === "object" &&
+        preferenceValue !== null &&
+        "entryBarrierAutoCloseSeconds" in preferenceValue &&
+        typeof preferenceValue.entryBarrierAutoCloseSeconds === "number"
+            ? preferenceValue.entryBarrierAutoCloseSeconds
+            : 5);
+    const exitAutoClose =
+        exitAutoCloseDraft ??
+        (typeof preferenceValue === "object" &&
+        preferenceValue !== null &&
+        "exitBarrierAutoCloseSeconds" in preferenceValue &&
+        typeof preferenceValue.exitBarrierAutoCloseSeconds === "number"
+            ? preferenceValue.exitBarrierAutoCloseSeconds
+            : 5);
     const saveLot = useMutation({
         mutationFn: () =>
             api.parking.save.mutate({
@@ -117,7 +135,12 @@ export function SettingsPage({ canWrite }: { canWrite: boolean }) {
         mutationFn: () =>
             api.settings.save.mutate({
                 key: "preferences",
-                value: { siteName: siteName.trim(), contactPhone: contactPhone.trim() || undefined },
+                value: {
+                    siteName: siteName.trim(),
+                    contactPhone: contactPhone.trim() || undefined,
+                    entryBarrierAutoCloseSeconds: entryAutoClose,
+                    exitBarrierAutoCloseSeconds: exitAutoClose,
+                },
             }),
         onSuccess: refresh,
     });
@@ -376,6 +399,22 @@ export function SettingsPage({ canWrite }: { canWrite: boolean }) {
                         value={contactPhone}
                         onChange={(e) => setContactPhone(e.target.value)}
                         disabled={!canWrite}
+                    />
+                    <TextField
+                        label="Tự đóng cổng vào sau (giây)"
+                        type="number"
+                        value={entryAutoClose}
+                        onChange={(e) => setEntryAutoClose(Number(e.target.value))}
+                        disabled={!canWrite}
+                        helperText="0 = giữ mở thủ công"
+                    />
+                    <TextField
+                        label="Tự đóng cổng ra sau (giây)"
+                        type="number"
+                        value={exitAutoClose}
+                        onChange={(e) => setExitAutoClose(Number(e.target.value))}
+                        disabled={!canWrite}
+                        helperText="0 = giữ mở thủ công"
                     />
                     {canWrite && (
                         <Button

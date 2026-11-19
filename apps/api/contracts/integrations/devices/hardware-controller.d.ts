@@ -4,11 +4,32 @@ export interface SlotSensorState {
     slotIndex: number;
     spaceId: string | null;
     code: string;
+    pin?: number;
+    sensorModel?: string;
+    pending?: boolean;
+    ratio?: number;
     samples: number[];
     average: number;
     occupied: boolean;
     lastChangedAt: string | null;
 }
+export declare const FLYING_FISH_SLOT_PINS: readonly [32, 33, 34, 35];
+/**
+ * Mô phỏng bộ lọc chống nhiễu 2 tầng MH-Sensor-Series (Flying Fish) giống firmware ESP32:
+ * - Lấy mẫu mỗi 50ms, cửa sổ trượt 20 mẫu (1.0s), hysteresis >= 75% có xe / <= 25% trống.
+ * - Dwell-Time bất đối xứng: phải giữ ổn định >= occupyDwellMs (2500ms) mới xác nhận CÓ XE,
+ *   nhằm loại bỏ hoàn toàn nhiễu khi người đi bộ lướt qua cảm biến.
+ */
+export declare function simulateFlyingFishFilter(samples50ms: boolean[], occupyDwellMs?: number, freeDwellMs?: number): {
+    occupied: boolean;
+    smoothed: boolean;
+    pendingState: boolean;
+    ratio: number;
+    transitions: {
+        timeMs: number;
+        occupied: boolean;
+    }[];
+};
 export interface PendingGateDetection {
     plateNumber: string;
     normalizedPlate: string;
@@ -127,17 +148,23 @@ declare class HardwareController {
         occupied?: boolean;
         distanceCm?: number;
         source?: string;
+        forceConfirm?: boolean;
+        pin?: number;
+        ratio?: number;
+        pending?: boolean;
     }): Promise<{
         slotIndex: number;
         code: string;
+        pin: number | undefined;
         occupied: boolean;
         average: number;
+        ratio: number;
         samples: number[];
         stateChanged: boolean;
     } | null>;
     /**
      * Cho phép đẩy đủ cửa sổ mẫu (xác nhận ngay lập tức qua bộ lọc trung bình) khi test trên giao diện
-     * hoặc nhận mảng 4 slot từ ESP32 qua MQTT.
+     * hoặc nhận mảng 4 slot từ ESP32 qua MQTT (đã lọc 20 mẫu + giữ ổn định 2.5s chống nhiễu).
      */
     handleSlotSensorMqtt(data: Record<string, unknown>): Promise<void>;
     handleIrEvent(data: Record<string, unknown>): Promise<void>;
@@ -186,6 +213,17 @@ declare class HardwareController {
         sessionId?: undefined;
         feeVnd?: undefined;
         durationMinutes?: undefined;
+        freeSpaces?: undefined;
+        totalSpaces?: undefined;
+    } | {
+        ok: boolean;
+        direction: "EXIT";
+        sessionId: string;
+        uid: string;
+        licensePlate: string;
+        feeVnd: number;
+        durationMinutes: number;
+        message: string;
         freeSpaces?: undefined;
         totalSpaces?: undefined;
     } | {

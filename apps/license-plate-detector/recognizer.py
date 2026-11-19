@@ -304,9 +304,120 @@ class PlateRecognizer:
                 self.latest_frame = image.tobytes()
                 self.latest_raw_frame = frame
 
+    def _ocr_crop(self, crop: Any, *, fast: bool = False) -> tuple[str, float]:
+        """Đọc biển số trên crop qua đa biến thể (phối cảnh, xoay tự động, đa góc, trượt nghiêng)."""
+        if crop is None or crop.size == 0:
+            return "", 0.0
+
+        best_plate = ""
+        best_score = -1.0
+        best_ocr_conf = 0.0
+        variants = utils_rotate.generate_plate_variants(crop, fast=fast)
+        for _, variant in variants:
+            raw, ocr_conf = helper.read_plate_detailed(self.ocr, variant)
+            candidate = normalize_plate(raw)
+            if not candidate or candidate == "UNKNOWN" or len(candidate.replace("-", "")) < 7:
+                continue
+            score = helper.score_plate_candidate(candidate, ocr_conf)
+            if score <= 0:
+                continue
+            if score > best_score:
+                best_score = score
+                best_plate = candidate
+                best_ocr_conf = ocr_conf
+            # Dừng sớm nếu đã đọc được biển chuẩn VN 8-9 ký tự với độ tin cậy cao
+            if len(candidate.replace("-", "")) >= 8 and ocr_conf >= 0.72:
+                break
+
+        if best_plate:
+            return best_plate, best_ocr_conf
+
+        # Fallback giữ nguyên cho trường hợp biển số đặc biệt 4-6 ký tự
+        for _, variant in variants[:6]:
+            raw = helper.read_plate(self.ocr, variant)
+            candidate = normalize_plate(raw)
+            if candidate and candidate != "UNKNOWN" and len(candidate.replace("-", "")) >= 6:
+                return candidate, 0.50
+        return "", 0.0
+
+    def _detect_on_frame(self, src_frame: Any) -> tuple[list[Any], float, float]:
+        sh, sw = src_frame.shape[:2]
+        proc = src_frame
+        sx, sy = 1.0, 1.0
+        if sw > 640:
+            nw = 640
+            nh = int(sh * 640 / sw)
+            proc = cv2.resize(src_frame, (nw, nh))
+            sx = sw / nw
+            sy = sh / nh
+        dets = self.detector(proc, size=640).pandas().xyxy[0].values.tolist()
+        return dets, sx, sy
+
+    def _collect_plates_from_detections(
+        self,
+        det_list: list[Any],
+        rot_mat: Any,
+        src_frame: Any,
+        sx: float,
+        sy: float,
+        orig_w: int,
+        orig_h: int,
+    ) -> list[dict[str, Any]]:
+        sh, sw = src_frame.shape[:2]
+        collected: list[dict[str, Any]] = []
+        for detection in det_list:
+            px1, py1, px2, py2 = map(int, detection[:4])
+            sx1 = max(0, int(px1 * sx))
+            sy1 = max(0, int(py1 * sy))
+            sx2 = min(sw, int(px2 * sx))
+            sy2 = min(sh, int(py2 * sy))
+            if sx2 <= sx1 or sy2 <= sy1:
+                continue
+
+            # Mở rộng vùng đệm quanh biển số để giữ đủ viền và góc khi xoay/nắn phối cảnh
+            pad_w = max(6, int((sx2 - sx1) * 0.14))
+            pad_h = max(6, int((sy2 - sy1) * 0.20))
+            crop = src_frame[max(0, sy1 - pad_h) : min(sh, sy2 + pad_h), max(0, sx1 - pad_w) : min(sw, sx2 + pad_w)]
+            if crop.size == 0:
+                continue
+
+            plate, ocr_conf = self._ocr_crop(crop, fast=False)
+            if not plate or len(plate.replace("-", "")) < 6:
+                continue
+
+            if rot_mat is not None:
+                x1, y1, x2, y2 = utils_rotate.unrotate_bbox((sx1, sy1, sx2, sy2), rot_mat, orig_w, orig_h)
+            else:
+                x1, y1, x2, y2 = sx1, sy1, sx2, sy2
+
+            det_conf = float(detection[4]) if len(detection) > 4 else 1.0
+            confidence = round(min(1.0, (det_conf * 0.45 + ocr_conf * 0.55) if ocr_conf > 0 else det_conf), 4)
+            crop_ok, crop_image = cv2.imencode(".jpg", crop)
+            crop_bytes = crop_image.tobytes() if crop_ok else b""
+
+            norm_x = round(max(0.0, min(1.0, x1 / orig_w)), 4)
+            norm_y = round(max(0.0, min(1.0, y1 / orig_h)), 4)
+            norm_w = round(max(0.001, min(1.0 - norm_x, (x2 - x1) / orig_w)), 4)
+            norm_h = round(max(0.001, min(1.0 - norm_y, (y2 - y1) / orig_h)), 4)
+
+            collected.append({
+                "plate": plate,
+                "confidence": confidence,
+                "crop_bytes": crop_bytes,
+                "bbox": (x1, y1, x2, y2),
+                "normalized_bbox": {
+                    "x": norm_x,
+                    "y": norm_y,
+                    "width": norm_w,
+                    "height": norm_h,
+                    "coordinateSpace": "normalized",
+                },
+            })
+        return collected
+
     def detect_plates(self, frame: Any) -> list[dict[str, Any]]:
         """
-        Nhận diện biển số từ frame bằng YOLOv5 + OCR và trả về danh sách chi tiết.
+        Nhận diện biển số từ frame bằng YOLOv5 + OCR (chống nghiêng/méo phối cảnh toàn diện).
         Sử dụng lock để đảm bảo an toàn khi gọi đồng thời từ luồng stream và HTTP /detect.
         """
         if frame is None:
@@ -314,77 +425,27 @@ class PlateRecognizer:
 
         with self._infer_lock:
             orig_h, orig_w = frame.shape[:2]
-            proc_frame = frame
-            scale_x, scale_y = 1.0, 1.0
-            if orig_w > 640:
-                new_w = 640
-                new_h = int(orig_h * 640 / orig_w)
-                proc_frame = cv2.resize(frame, (new_w, new_h))
-                scale_x = orig_w / new_w
-                scale_y = orig_h / new_h
+            detections, scale_x, scale_y = self._detect_on_frame(frame)
+            if detections:
+                results = self._collect_plates_from_detections(
+                    detections, None, frame, scale_x, scale_y, orig_w, orig_h
+                )
+                if results:
+                    return results
 
-            detections = self.detector(proc_frame, size=640).pandas().xyxy[0].values.tolist()
-            results: list[dict[str, Any]] = []
-
-            for detection in detections:
-                px1, py1, px2, py2 = map(int, detection[:4])
-                x1 = max(0, int(px1 * scale_x))
-                y1 = max(0, int(py1 * scale_y))
-                x2 = min(orig_w, int(px2 * scale_x))
-                y2 = min(orig_h, int(py2 * scale_y))
-
-                crop = frame[y1:y2, x1:x2]
-                if crop.size == 0:
+            # Nếu ảnh gốc 0° không bắt được biển hoặc OCR trượt do góc quá nghiêng, quét khung xoay +-25°, +-45°
+            for angle in (-25, 25, -45, 45):
+                rot_frame, rot_mat = utils_rotate.rotate_image_with_matrix(frame, angle, expand=True)
+                r_dets, rsx, rsy = self._detect_on_frame(rot_frame)
+                if not r_dets:
                     continue
+                results = self._collect_plates_from_detections(
+                    r_dets, rot_mat, rot_frame, rsx, rsy, orig_w, orig_h
+                )
+                if results:
+                    return results
 
-                plate = ""
-                for change_cons in range(2):
-                    for center_thres in range(2):
-                        candidate = normalize_plate(
-                            helper.read_plate(
-                                self.ocr,
-                                utils_rotate.deskew(crop, change_cons, center_thres),
-                            )
-                        )
-                        if candidate and candidate != "UNKNOWN" and len(candidate) >= 4:
-                            plate = candidate
-                            break
-                    if plate:
-                        break
-
-                # Thử đọc trực tiếp từ crop gốc (hiệu quả cao khi nhận diện từ màn hình điện thoại)
-                if not plate:
-                    candidate = normalize_plate(helper.read_plate(self.ocr, crop))
-                    if candidate and candidate != "UNKNOWN" and len(candidate) >= 4:
-                        plate = candidate
-
-                # Bỏ qua nếu không đọc được ký tự biển số hợp lệ (tránh báo ảo khi không có biển số)
-                if not plate or len(plate) < 4:
-                    continue
-
-                confidence = float(detection[4]) if len(detection) > 4 else 1.0
-                crop_ok, crop_image = cv2.imencode(".jpg", crop)
-                crop_bytes = crop_image.tobytes() if crop_ok else b""
-
-                norm_x = round(max(0.0, min(1.0, x1 / orig_w)), 4)
-                norm_y = round(max(0.0, min(1.0, y1 / orig_h)), 4)
-                norm_w = round(max(0.001, min(1.0 - norm_x, (x2 - x1) / orig_w)), 4)
-                norm_h = round(max(0.001, min(1.0 - norm_y, (y2 - y1) / orig_h)), 4)
-
-                results.append({
-                    "plate": plate,
-                    "confidence": confidence,
-                    "crop_bytes": crop_bytes,
-                    "bbox": (x1, y1, x2, y2),
-                    "normalized_bbox": {
-                        "x": norm_x,
-                        "y": norm_y,
-                        "width": norm_w,
-                        "height": norm_h,
-                        "coordinateSpace": "normalized",
-                    },
-                })
-            return results
+            return []
 
     def recognize_frame(self, frame: Any) -> list[tuple[str, float]]:
         """Nhận diện tất cả biển số trong một frame, trả về danh sách (plate, confidence)."""

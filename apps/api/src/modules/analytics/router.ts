@@ -1,9 +1,9 @@
 import { z } from "zod";
 import { sql } from "drizzle-orm";
-import { router, protectedProcedure } from "../../trpc/trpc.ts";
+import { router, staffProcedure } from "../../trpc/trpc.ts";
 
 export const analyticsRouter = router({
-    report: protectedProcedure
+    report: staffProcedure
         .input(
             z
                 .object({ from: z.string().datetime({ offset: true }), to: z.string().datetime({ offset: true }) })

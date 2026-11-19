@@ -63,16 +63,26 @@
 #include <assert.h>
 #include "config.h"
 
-constexpr const char *FIRMWARE_VERSION = "3.0.0";
+constexpr const char *FIRMWARE_VERSION = "3.1.0";
 constexpr size_t MAX_COMMAND_BYTES = 2048;
 constexpr size_t CACHE_SIZE = 32;
+constexpr uint32_t FLYING_FISH_SAMPLE_MS = 50;
+constexpr size_t FLYING_FISH_WINDOW = 20;
+constexpr uint32_t FLYING_FISH_OCCUPY_MS = 2500;
+constexpr uint32_t FLYING_FISH_FREE_MS = 2000;
 struct Slot
 {
   const char *id;
   int pin;
   bool occupied = false;
+  bool smoothed = false;
   bool candidate = false;
   uint32_t since = 0;
+  uint32_t lastSampleAt = 0;
+  uint8_t samples[FLYING_FISH_WINDOW] = {};
+  size_t sampleIndex = 0;
+  size_t sampleCount = 0;
+  size_t sampleSum = 0;
 };
 Slot slots[] = {PARKING_SLOTS};
 struct Barrier
@@ -605,25 +615,53 @@ void mqttEvent(void *, esp_event_base_t, int32_t eventId, void *data)
 }
 void pollInputs()
 {
+  const uint32_t now = millis();
   for (Slot &slot : slots)
   {
     if (!slot.id)
       continue;
-    bool value = active(slot.pin);
-    if (value != slot.candidate)
+    if (uint32_t(now - slot.lastSampleAt) < FLYING_FISH_SAMPLE_MS)
+      continue;
+    slot.lastSampleAt = now;
+
+    // Flying Fish (MH-Sensor-Series): active LOW when obstacle present
+    const uint8_t sample = active(slot.pin) ? 1 : 0;
+    if (slot.sampleCount == FLYING_FISH_WINDOW)
+      slot.sampleSum -= slot.samples[slot.sampleIndex];
+    else
+      slot.sampleCount++;
+    slot.samples[slot.sampleIndex] = sample;
+    slot.sampleSum += sample;
+    slot.sampleIndex = (slot.sampleIndex + 1) % FLYING_FISH_WINDOW;
+
+    if (slot.sampleCount < FLYING_FISH_WINDOW)
+      continue;
+
+    // Hysteresis over 20-sample moving window: occupy >= 75%, free <= 25%
+    if (!slot.smoothed && slot.sampleSum * 4 >= slot.sampleCount * 3)
+      slot.smoothed = true;
+    else if (slot.smoothed && slot.sampleSum * 4 <= slot.sampleCount)
+      slot.smoothed = false;
+
+    if (slot.smoothed != slot.candidate)
     {
-      slot.candidate = value;
-      slot.since = millis();
+      slot.candidate = slot.smoothed;
+      slot.since = now;
     }
-    if (value != slot.occupied && uint32_t(millis() - slot.since) >= 200)
+
+    // Asymmetric dwell filter: ignore transient walk-bys (<2.5s occupy / <2.0s free)
+    const uint32_t requiredDwellMs = slot.candidate ? FLYING_FISH_OCCUPY_MS : FLYING_FISH_FREE_MS;
+    if (slot.candidate != slot.occupied && uint32_t(now - slot.since) >= requiredDwellMs)
     {
-      slot.occupied = value;
+      slot.occupied = slot.candidate;
       stateDirty = true;
       cJSON *payload = cJSON_CreateObject();
       cJSON_AddStringToObject(payload, "slotId", slot.id);
       String sensor = "gpio-" + String(slot.pin);
       cJSON_AddStringToObject(payload, "sensorId", sensor.c_str());
-      cJSON_AddBoolToObject(payload, "occupied", value);
+      cJSON_AddBoolToObject(payload, "occupied", slot.occupied);
+      cJSON_AddNumberToObject(payload, "movingAverage", static_cast<double>(slot.sampleSum) / slot.sampleCount);
+      cJSON_AddNumberToObject(payload, "dwellMs", requiredDwellMs);
       event("vehicle.presence", payload);
     }
   }
@@ -723,8 +761,11 @@ void setup()
     if (slot.id)
     {
       pinMode(slot.pin, INPUT);
-      slot.candidate = active(slot.pin);
+      slot.occupied = false;
+      slot.smoothed = false;
+      slot.candidate = false;
       slot.since = millis();
+      slot.lastSampleAt = millis();
     }
   Wire.begin(21, 22);
   for (LiquidCrystal_I2C *lcd : {&lcdEntry, &lcdExit})

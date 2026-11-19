@@ -5,6 +5,7 @@ import { Navigate, Route, Routes } from "react-router-dom";
 import { api, queryClient } from "../services/api";
 import { createAppTheme } from "./theme";
 import DashboardLayout from "../layouts/DashboardLayout";
+import CustomerLayout from "../layouts/CustomerLayout";
 import { LoginPage } from "../features/auth/LoginPage";
 import { DashboardPage, AnalyticsPage } from "../features/dashboard/DashboardPage";
 import { VehiclesPage } from "../features/vehicles/VehiclesPage";
@@ -13,6 +14,12 @@ import { SessionsPage } from "../features/sessions/SessionsPage";
 import { ParkedVehiclesPage } from "../features/sessions/ParkedVehiclesPage";
 import { AdminPage, DevicesPage, GatesPage, SettingsPage } from "../features/operations/OperationsPages";
 import { QueryState } from "../shared/ui";
+import {
+    CustomerHistoryPage,
+    CustomerOverviewPage,
+    CustomerVehiclesPage,
+    CustomerWalletPage,
+} from "../features/customer/CustomerPages";
 
 export default function App() {
     const [mode, setMode] = useState<"light" | "dark">(() => {
@@ -64,21 +71,39 @@ function AppContent({ mode, onToggleMode }: { mode: "light" | "dark"; onToggleMo
                 <QueryState pending={false} error={user.error} retry={user.refetch} />
             </Box>
         );
+    const logout = () => {
+        void api.auth.logout
+            .mutate()
+            .then(() => {
+                queryClient.clear();
+                return user.refetch();
+            })
+            .catch(() => setLogoutError("Không thể đăng xuất. Vui lòng thử lại."));
+    };
+    if (user.data.role === "CUSTOMER")
+        return (
+            <CustomerLayout name={user.data.fullName} mode={mode} onToggleMode={onToggleMode} onLogout={logout}>
+                {logoutError && (
+                    <Alert severity="error" onClose={() => setLogoutError("")}>
+                        {logoutError}
+                    </Alert>
+                )}
+                <Routes>
+                    <Route path="/me" element={<CustomerOverviewPage />} />
+                    <Route path="/me/vehicles" element={<CustomerVehiclesPage />} />
+                    <Route path="/me/wallet" element={<CustomerWalletPage />} />
+                    <Route path="/me/history" element={<CustomerHistoryPage />} />
+                    <Route path="*" element={<Navigate to="/me" replace />} />
+                </Routes>
+            </CustomerLayout>
+        );
     const canWrite = user.data.role !== "VIEWER";
     return (
         <DashboardLayout
             mode={mode}
             onToggleMode={onToggleMode}
             user={{ name: user.data.fullName, role: user.data.role }}
-            onLogout={() => {
-                void api.auth.logout
-                    .mutate()
-                    .then(() => {
-                        queryClient.clear();
-                        return user.refetch();
-                    })
-                    .catch(() => setLogoutError("Không thể đăng xuất. Vui lòng thử lại."));
-            }}
+            onLogout={logout}
         >
             {logoutError && (
                 <Alert severity="error" onClose={() => setLogoutError("")}>

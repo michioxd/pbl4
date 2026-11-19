@@ -1,7 +1,7 @@
 import { z } from "zod";
 import { eq, ilike, count, desc, and } from "drizzle-orm";
 import { TRPCError } from "@trpc/server";
-import { router, protectedProcedure, operatorProcedure } from "../../trpc/trpc.ts";
+import { router, staffProcedure, operatorProcedure } from "../../trpc/trpc.ts";
 import { devices, deviceCommands, deviceEvents } from "../../db/schema/index.ts";
 import {
     deviceGateway,
@@ -20,7 +20,7 @@ const reportedSlotSchema = z.object({
 });
 
 export const devicesRouter = router({
-    onUpdate: protectedProcedure.subscription(async function* ({ signal }) {
+    onUpdate: staffProcedure.subscription(async function* ({ signal }) {
         const abortSignal = signal ?? new AbortController().signal;
         const queue: DeviceRealtimeUpdate[] = [];
         let wake: (() => void) | undefined;
@@ -44,7 +44,7 @@ export const devicesRouter = router({
         }
     }),
 
-    list: protectedProcedure
+    list: staffProcedure
         .input(
             z.object({
                 search: z.string().max(128).optional(),
@@ -79,7 +79,7 @@ export const devicesRouter = router({
             };
         }),
 
-    liveState: protectedProcedure.query(async () => {
+    liveState: staffProcedure.query(async () => {
         await hardwareController.syncSlotSensorsFromDb().catch(() => {});
         const counts = await hardwareController.getParkingCounts();
         return {
@@ -108,7 +108,7 @@ export const devicesRouter = router({
             return hardwareController.getLiveState().slotSensors[input.slotIndex - 1];
         }),
 
-    history: protectedProcedure
+    history: staffProcedure
         .input(z.object({ deviceId: z.string().uuid(), page: z.number().int().positive().default(1) }))
         .query(async ({ ctx, input }) => {
             const [commands, events] = await Promise.all([
