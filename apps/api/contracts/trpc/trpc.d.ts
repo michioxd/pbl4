@@ -15,17 +15,7 @@ export declare const router: import("@trpc/server").TRPCRouterBuilder<{
     };
     transformer: false;
 }>;
-export declare const publicProcedure: import("@trpc/server").TRPCProcedureBuilder<Context, object, object, import("@trpc/server").TRPCUnsetMarker, import("@trpc/server").TRPCUnsetMarker, import("@trpc/server").TRPCUnsetMarker, import("@trpc/server").TRPCUnsetMarker, false, {
-    message: string;
-    data: {
-        stack: undefined;
-        zodError: import("zod").typeToFlattenedError<any, string> | null;
-        code: import("@trpc/server").TRPC_ERROR_CODE_KEY;
-        httpStatus: number;
-        path?: string;
-    };
-    code: import("@trpc/server").TRPC_ERROR_CODE_NUMBER;
-}>;
+export declare const publicProcedure: import("@trpc/server").TRPCProcedureBuilder<Context, object, object, import("@trpc/server").TRPCUnsetMarker, import("@trpc/server").TRPCUnsetMarker, import("@trpc/server").TRPCUnsetMarker, import("@trpc/server").TRPCUnsetMarker, false>;
 export declare const protectedProcedure: import("@trpc/server").TRPCProcedureBuilder<Context, object, {
     user: import("./context.ts").AuthUser;
     req: Request;
@@ -35,17 +25,7 @@ export declare const protectedProcedure: import("@trpc/server").TRPCProcedureBui
     };
     sessionHash: string | null;
     clientIp: string | undefined;
-}, import("@trpc/server").TRPCUnsetMarker, import("@trpc/server").TRPCUnsetMarker, import("@trpc/server").TRPCUnsetMarker, import("@trpc/server").TRPCUnsetMarker, false, {
-    message: string;
-    data: {
-        stack: undefined;
-        zodError: import("zod").typeToFlattenedError<any, string> | null;
-        code: import("@trpc/server").TRPC_ERROR_CODE_KEY;
-        httpStatus: number;
-        path?: string;
-    };
-    code: import("@trpc/server").TRPC_ERROR_CODE_NUMBER;
-}>;
+}, import("@trpc/server").TRPCUnsetMarker, import("@trpc/server").TRPCUnsetMarker, import("@trpc/server").TRPCUnsetMarker, import("@trpc/server").TRPCUnsetMarker, false>;
 export declare const adminProcedure: import("@trpc/server").TRPCProcedureBuilder<Context, object, {
     user: import("./context.ts").AuthUser;
     req: Request;
@@ -55,17 +35,7 @@ export declare const adminProcedure: import("@trpc/server").TRPCProcedureBuilder
     };
     sessionHash: string | null;
     clientIp: string | undefined;
-}, import("@trpc/server").TRPCUnsetMarker, import("@trpc/server").TRPCUnsetMarker, import("@trpc/server").TRPCUnsetMarker, import("@trpc/server").TRPCUnsetMarker, false, {
-    message: string;
-    data: {
-        stack: undefined;
-        zodError: import("zod").typeToFlattenedError<any, string> | null;
-        code: import("@trpc/server").TRPC_ERROR_CODE_KEY;
-        httpStatus: number;
-        path?: string;
-    };
-    code: import("@trpc/server").TRPC_ERROR_CODE_NUMBER;
-}>;
+}, import("@trpc/server").TRPCUnsetMarker, import("@trpc/server").TRPCUnsetMarker, import("@trpc/server").TRPCUnsetMarker, import("@trpc/server").TRPCUnsetMarker, false>;
 export declare const staffProcedure: import("@trpc/server").TRPCProcedureBuilder<Context, object, {
     user: import("./context.ts").AuthUser;
     req: Request;
@@ -75,17 +45,7 @@ export declare const staffProcedure: import("@trpc/server").TRPCProcedureBuilder
     };
     sessionHash: string | null;
     clientIp: string | undefined;
-}, import("@trpc/server").TRPCUnsetMarker, import("@trpc/server").TRPCUnsetMarker, import("@trpc/server").TRPCUnsetMarker, import("@trpc/server").TRPCUnsetMarker, false, {
-    message: string;
-    data: {
-        stack: undefined;
-        zodError: import("zod").typeToFlattenedError<any, string> | null;
-        code: import("@trpc/server").TRPC_ERROR_CODE_KEY;
-        httpStatus: number;
-        path?: string;
-    };
-    code: import("@trpc/server").TRPC_ERROR_CODE_NUMBER;
-}>;
+}, import("@trpc/server").TRPCUnsetMarker, import("@trpc/server").TRPCUnsetMarker, import("@trpc/server").TRPCUnsetMarker, import("@trpc/server").TRPCUnsetMarker, false>;
 export declare const operatorProcedure: import("@trpc/server").TRPCProcedureBuilder<Context, object, {
     user: import("./context.ts").AuthUser;
     req: Request;
@@ -95,17 +55,7 @@ export declare const operatorProcedure: import("@trpc/server").TRPCProcedureBuil
     };
     sessionHash: string | null;
     clientIp: string | undefined;
-}, import("@trpc/server").TRPCUnsetMarker, import("@trpc/server").TRPCUnsetMarker, import("@trpc/server").TRPCUnsetMarker, import("@trpc/server").TRPCUnsetMarker, false, {
-    message: string;
-    data: {
-        stack: undefined;
-        zodError: import("zod").typeToFlattenedError<any, string> | null;
-        code: import("@trpc/server").TRPC_ERROR_CODE_KEY;
-        httpStatus: number;
-        path?: string;
-    };
-    code: import("@trpc/server").TRPC_ERROR_CODE_NUMBER;
-}>;
+}, import("@trpc/server").TRPCUnsetMarker, import("@trpc/server").TRPCUnsetMarker, import("@trpc/server").TRPCUnsetMarker, import("@trpc/server").TRPCUnsetMarker, false>;
 export declare const customerProcedure: import("@trpc/server").TRPCProcedureBuilder<Context, object, {
     user: import("./context.ts").AuthUser;
     req: Request;
@@ -115,14 +65,4 @@ export declare const customerProcedure: import("@trpc/server").TRPCProcedureBuil
     };
     sessionHash: string | null;
     clientIp: string | undefined;
-}, import("@trpc/server").TRPCUnsetMarker, import("@trpc/server").TRPCUnsetMarker, import("@trpc/server").TRPCUnsetMarker, import("@trpc/server").TRPCUnsetMarker, false, {
-    message: string;
-    data: {
-        stack: undefined;
-        zodError: import("zod").typeToFlattenedError<any, string> | null;
-        code: import("@trpc/server").TRPC_ERROR_CODE_KEY;
-        httpStatus: number;
-        path?: string;
-    };
-    code: import("@trpc/server").TRPC_ERROR_CODE_NUMBER;
-}>;
+}, import("@trpc/server").TRPCUnsetMarker, import("@trpc/server").TRPCUnsetMarker, import("@trpc/server").TRPCUnsetMarker, import("@trpc/server").TRPCUnsetMarker, false>;

@@ -23,6 +23,19 @@ export interface CameraPreviewHandle {
 const MAGIC = 0x4a505231; // "JPR1"
 const HEADER_LEN = 32;
 
+function buildProxyUrls(mjpegUrl: string, cameraId: string): [string, string | null] {
+    const query = `url=${encodeURIComponent(mjpegUrl)}&camera_id=${encodeURIComponent(cameraId)}`;
+    const viteProxy = `/detector/stream_proxy?${query}`;
+    if (
+        typeof window !== "undefined" &&
+        window.location.protocol === "http:" &&
+        (window.location.port === "5173" || window.location.port === "4173")
+    ) {
+        return [`http://${window.location.hostname}:8000/stream_proxy?${query}`, viteProxy];
+    }
+    return [viteProxy, null];
+}
+
 function parseJpr1Jpeg(data: ArrayBuffer): Blob | null {
     if (data.byteLength <= HEADER_LEN) return null;
     const view = new DataView(data);
@@ -30,6 +43,91 @@ function parseJpr1Jpeg(data: ArrayBuffer): Blob | null {
     const payloadLen = view.getUint32(28, false);
     if (HEADER_LEN + payloadLen > data.byteLength) return null;
     return new Blob([new Uint8Array(data, HEADER_LEN, payloadLen)], { type: "image/jpeg" });
+}
+
+function resolveOverlayState(
+    cameraId: string,
+    detections: Detection[],
+    liveDetection: LivePlateDetection | null,
+): {
+    targetBox: { x: number; y: number; width: number; height: number } | null;
+    plateText: string;
+    expiresInMs: number | null;
+} {
+    if (liveDetection && liveDetection.normalized_bbox) {
+        const pct = Number.isFinite(liveDetection.confidence)
+            ? ` (${Math.round(liveDetection.confidence * 100)}%)`
+            : "";
+        return {
+            targetBox: liveDetection.normalized_bbox,
+            plateText: `${liveDetection.plate}${pct}`,
+            expiresInMs: null,
+        };
+    }
+
+    const now = Date.now();
+    let latest: Detection | undefined;
+    let latestTs = -Infinity;
+    for (const event of detections) {
+        if (event.cameraId !== cameraId) continue;
+        const ts = Date.parse(event.capturedAt);
+        const age = now - ts;
+        if (age >= 0 && age < 6000 && ts > latestTs) {
+            latest = event;
+            latestTs = ts;
+        }
+    }
+
+    if (!latest) {
+        return { targetBox: null, plateText: "Biển số xe", expiresInMs: null };
+    }
+
+    const rawPlate = latest.plateNumber ?? "Biển số xe";
+    const confNum = latest.confidence != null ? Number(latest.confidence) : NaN;
+    const pct = Number.isFinite(confNum) ? ` (${Math.round(confNum * 100)}%)` : "";
+    return {
+        targetBox: readBoundingBox(latest.boundingBox),
+        plateText: `${rawPlate}${pct}`,
+        expiresInMs: Math.max(50, 6000 - (now - latestTs) + 20),
+    };
+}
+
+function drawBoundingOverlay(
+    context: CanvasRenderingContext2D,
+    targetBox: { x: number; y: number; width: number; height: number },
+    plateText: string,
+    contentWidth: number,
+    contentHeight: number,
+    cw: number,
+    ch: number,
+) {
+    const rect = projectBoundingBox(
+        {
+            x: targetBox.x,
+            y: targetBox.y,
+            width: targetBox.width,
+            height: targetBox.height,
+            coordinateSpace: "normalized",
+        },
+        contentWidth,
+        contentHeight,
+        cw,
+        ch,
+    );
+    if (!rect) return;
+
+    context.strokeStyle = "#ffd600";
+    context.lineWidth = 3;
+    context.strokeRect(rect.x, rect.y, rect.width, rect.height);
+
+    context.font = 'bold 15px "Google Sans", sans-serif';
+    const labelY = rect.y >= 30 ? rect.y - 28 : Math.min(ch - 28, rect.y + rect.height + 4);
+    const textWidth = context.measureText(plateText).width;
+
+    context.fillStyle = "rgba(0, 0, 0, 0.85)";
+    context.fillRect(rect.x, labelY, textWidth + 18, 28);
+    context.fillStyle = "#ffd600";
+    context.fillText(plateText, rect.x + 9, labelY + 19);
 }
 
 export const CameraPreview = forwardRef<
@@ -55,7 +153,7 @@ export const CameraPreview = forwardRef<
     const [playbackError, setPlaybackError] = useState(false);
     const [hasFrame, setHasFrame] = useState(false);
     const [retryNonce, setRetryNonce] = useState(0);
-    const [useDirectFallback, setUseDirectFallback] = useState(false);
+    const [proxyStage, setProxyStage] = useState<0 | 1 | 2>(0);
     const detectionsRef = useRef(detections);
     const liveDetectionRef = useRef(liveDetection);
 
@@ -126,7 +224,7 @@ export const CameraPreview = forwardRef<
 
     useEffect(() => {
         setPlaybackError(false);
-        setUseDirectFallback(false);
+        setProxyStage(0);
         if (!streamUrl) {
             setHasFrame(false);
             latestBitmapRef.current?.close();
@@ -136,13 +234,21 @@ export const CameraPreview = forwardRef<
 
     useEffect(() => {
         const video = videoRef.current;
+        if (!video) return;
+        video.srcObject = stream;
+        if (stream && !streamUrl) {
+            void video.play().catch(() => setPlaybackError(true));
+        }
+        return () => {
+            video.srcObject = null;
+        };
+    }, [stream, streamUrl]);
+
+    useEffect(() => {
+        if (!streamUrl) return;
         const canvas = canvasRef.current;
         const container = containerRef.current;
         if (!canvas || !container) return;
-
-        if (video) {
-            video.srcObject = stream;
-        }
 
         let animation = 0;
         let socket: WebSocket | null = null;
@@ -184,7 +290,7 @@ export const CameraPreview = forwardRef<
         };
 
         const connectRelay = () => {
-            if (stopped || !streamUrl) return;
+            if (stopped) return;
             try {
                 socket = new WebSocket(streamUrl);
             } catch {
@@ -209,124 +315,40 @@ export const CameraPreview = forwardRef<
         };
 
         const context = canvas.getContext("2d");
-        let lastOverlaySig = "";
-        let lastOverlayDrawMs = 0;
-
         const draw = () => {
             if (context) {
                 const bitmap = latestBitmapRef.current;
-                const img = imgRef.current;
-                const hasRelayBitmap = !!streamUrl && !!bitmap;
-                const hasActiveVideo = !!stream?.active && !!video && !video.paused && video.readyState >= 2;
-                const hasActiveImage = !!mjpegUrl && (img?.naturalWidth ?? 0) > 0;
-
                 const cw = container.clientWidth;
                 const ch = container.clientHeight;
-                const contentWidth = hasRelayBitmap
-                    ? bitmap!.width
-                    : hasActiveVideo
-                      ? video?.videoWidth || 640
-                      : img?.naturalWidth || 640;
-                const contentHeight = hasRelayBitmap
-                    ? bitmap!.height
-                    : hasActiveVideo
-                      ? video?.videoHeight || 480
-                      : img?.naturalHeight || 480;
+                const ratio = window.devicePixelRatio || 1;
+                context.setTransform(1, 0, 0, 1, 0, 0);
+                context.clearRect(0, 0, canvas.width, canvas.height);
+                context.setTransform(ratio, 0, 0, ratio, 0, 0);
 
-                const live = liveDetectionRef.current;
-                let targetBox = null;
-                let plateText = "Biển số xe";
+                if (bitmap && cw > 0 && ch > 0) {
+                    const scale = Math.min(cw / bitmap.width, ch / bitmap.height);
+                    const drawW = bitmap.width * scale;
+                    const drawH = bitmap.height * scale;
+                    const offsetX = (cw - drawW) / 2;
+                    const offsetY = (ch - drawH) / 2;
+                    context.drawImage(bitmap, offsetX, offsetY, drawW, drawH);
 
-                if (hasRelayBitmap || hasActiveVideo || hasActiveImage) {
-                    if (live && live.normalized_bbox) {
-                        targetBox = live.normalized_bbox;
-                        const pct = Number.isFinite(live.confidence) ? ` (${Math.round(live.confidence * 100)}%)` : "";
-                        plateText = `${live.plate}${pct}`;
-                    } else {
-                        const latest = detectionsRef.current
-                            .filter(
-                                (event) =>
-                                    event.cameraId === cameraId &&
-                                    Date.now() - Date.parse(event.capturedAt) >= 0 &&
-                                    Date.now() - Date.parse(event.capturedAt) < 6000,
-                            )
-                            .sort((a, b) => Date.parse(b.capturedAt) - Date.parse(a.capturedAt))[0];
-
-                        if (latest) {
-                            targetBox = readBoundingBox(latest.boundingBox);
-                            const rawPlate = latest.plateNumber ?? "Biển số xe";
-                            const confNum = latest.confidence != null ? Number(latest.confidence) : NaN;
-                            const pct = Number.isFinite(confNum) ? ` (${Math.round(confNum * 100)}%)` : "";
-                            plateText = `${rawPlate}${pct}`;
-                        }
-                    }
-                }
-
-                const sig = `${cw}x${ch}|${contentWidth}x${contentHeight}|${
-                    targetBox
-                        ? `${targetBox.x.toFixed(3)},${targetBox.y.toFixed(3)},${targetBox.width.toFixed(3)},${targetBox.height.toFixed(3)}|${plateText}`
-                        : "none"
-                }`;
-                const nowMs = performance.now();
-                const shouldPaint = hasRelayBitmap || sig !== lastOverlaySig || nowMs - lastOverlayDrawMs >= 160;
-
-                if (shouldPaint) {
-                    lastOverlaySig = sig;
-                    lastOverlayDrawMs = nowMs;
-
-                    const ratio = window.devicePixelRatio || 1;
-                    context.setTransform(1, 0, 0, 1, 0, 0);
-                    context.clearRect(0, 0, canvas.width, canvas.height);
-                    context.setTransform(ratio, 0, 0, ratio, 0, 0);
-
-                    if (hasRelayBitmap && bitmap && cw > 0 && ch > 0) {
-                        const scale = Math.min(cw / bitmap.width, ch / bitmap.height);
-                        const drawW = bitmap.width * scale;
-                        const drawH = bitmap.height * scale;
-                        const offsetX = (cw - drawW) / 2;
-                        const offsetY = (ch - drawH) / 2;
-                        context.drawImage(bitmap, offsetX, offsetY, drawW, drawH);
-                    }
-
-                    if ((hasRelayBitmap || hasActiveVideo || hasActiveImage) && targetBox) {
-                        const boxToProject = {
-                            x: targetBox.x,
-                            y: targetBox.y,
-                            width: targetBox.width,
-                            height: targetBox.height,
-                            coordinateSpace: "normalized" as const,
-                        };
-                        const rect = projectBoundingBox(boxToProject, contentWidth, contentHeight, cw, ch);
-
-                        if (rect) {
-                            context.strokeStyle = "#ffd600";
-                            context.lineWidth = 3;
-                            context.strokeRect(rect.x, rect.y, rect.width, rect.height);
-
-                            context.font = 'bold 15px "Google Sans", sans-serif';
-                            const labelY =
-                                rect.y >= 30 ? rect.y - 28 : Math.min(ch - 28, rect.y + rect.height + 4);
-                            const textWidth = context.measureText(plateText).width;
-
-                            context.fillStyle = "rgba(0, 0, 0, 0.85)";
-                            context.fillRect(rect.x, labelY, textWidth + 18, 28);
-                            context.fillStyle = "#ffd600";
-                            context.fillText(plateText, rect.x + 9, labelY + 19);
-                        }
+                    const { targetBox, plateText } = resolveOverlayState(
+                        cameraId,
+                        detectionsRef.current,
+                        liveDetectionRef.current,
+                    );
+                    if (targetBox) {
+                        drawBoundingOverlay(context, targetBox, plateText, bitmap.width, bitmap.height, cw, ch);
                     }
                 }
             }
             animation = requestAnimationFrame(draw);
         };
 
-        if (streamUrl) {
-            setHasFrame(false);
-            setPlaybackError(false);
-            connectRelay();
-        } else if (stream && video) {
-            void video.play().catch(() => setPlaybackError(true));
-        }
-
+        setHasFrame(false);
+        setPlaybackError(false);
+        connectRelay();
         animation = requestAnimationFrame(draw);
 
         return () => {
@@ -335,19 +357,98 @@ export const CameraPreview = forwardRef<
             socket?.close();
             cancelAnimationFrame(animation);
             resize.disconnect();
-            if (video) video.srcObject = null;
             latestBitmapRef.current?.close();
             latestBitmapRef.current = null;
             context?.clearRect(0, 0, canvas.width, canvas.height);
         };
-    }, [cameraId, streamUrl, stream, mjpegUrl, retryNonce]);
+    }, [cameraId, streamUrl, retryNonce]);
+
+    useEffect(() => {
+        if (streamUrl) return;
+        const canvas = canvasRef.current;
+        const container = containerRef.current;
+        if (!canvas || !container) return;
+
+        const context = canvas.getContext("2d");
+        let expiryTimer = 0;
+
+        const paint = () => {
+            window.clearTimeout(expiryTimer);
+            const ratio = window.devicePixelRatio || 1;
+            const cw = container.clientWidth;
+            const ch = container.clientHeight;
+            const targetW = Math.round(cw * ratio);
+            const targetH = Math.round(ch * ratio);
+            if (canvas.width !== targetW || canvas.height !== targetH) {
+                canvas.width = targetW;
+                canvas.height = targetH;
+            }
+            if (!context) return;
+
+            context.setTransform(1, 0, 0, 1, 0, 0);
+            context.clearRect(0, 0, canvas.width, canvas.height);
+            context.setTransform(ratio, 0, 0, ratio, 0, 0);
+
+            const video = videoRef.current;
+            const img = imgRef.current;
+            const hasActiveVideo = !!stream?.active && !!video && !video.paused && video.readyState >= 2;
+            const hasActiveImage = !!mjpegUrl && (img?.naturalWidth ?? 0) > 0;
+            if ((!hasActiveVideo && !hasActiveImage) || cw <= 0 || ch <= 0) {
+                return;
+            }
+
+            const { targetBox, plateText, expiresInMs } = resolveOverlayState(
+                cameraId,
+                detections,
+                liveDetection,
+            );
+            if (targetBox) {
+                const contentWidth = hasActiveVideo ? video?.videoWidth || 640 : img?.naturalWidth || 640;
+                const contentHeight = hasActiveVideo ? video?.videoHeight || 480 : img?.naturalHeight || 480;
+                drawBoundingOverlay(context, targetBox, plateText, contentWidth, contentHeight, cw, ch);
+                if (expiresInMs !== null) {
+                    expiryTimer = window.setTimeout(paint, expiresInMs);
+                }
+            }
+        };
+
+        paint();
+        const resize = new ResizeObserver(paint);
+        resize.observe(container);
+
+        const img = imgRef.current;
+        const video = videoRef.current;
+        img?.addEventListener("load", paint);
+        video?.addEventListener("loadedmetadata", paint);
+        video?.addEventListener("playing", paint);
+        video?.addEventListener("resize", paint);
+
+        return () => {
+            window.clearTimeout(expiryTimer);
+            resize.disconnect();
+            img?.removeEventListener("load", paint);
+            video?.removeEventListener("loadedmetadata", paint);
+            video?.removeEventListener("playing", paint);
+            video?.removeEventListener("resize", paint);
+            context?.clearRect(0, 0, canvas.width, canvas.height);
+        };
+    }, [cameraId, streamUrl, stream, mjpegUrl, detections, liveDetection, retryNonce, proxyStage]);
 
     const isExternalHttpMjpeg = !!mjpegUrl && !mjpegUrl.startsWith("/detector");
-    const usingStreamProxy = isExternalHttpMjpeg && !useDirectFallback;
-    const baseMjpegSrc =
-        usingStreamProxy && mjpegUrl
-            ? `/detector/stream_proxy?url=${encodeURIComponent(mjpegUrl)}&camera_id=${encodeURIComponent(cameraId)}`
-            : mjpegUrl;
+    const [primaryProxy, secondaryProxy] =
+        isExternalHttpMjpeg && mjpegUrl ? buildProxyUrls(mjpegUrl, cameraId) : [mjpegUrl, null];
+    const maxProxyStage: 0 | 1 | 2 = isExternalHttpMjpeg ? (secondaryProxy ? 2 : 1) : 0;
+
+    let baseMjpegSrc = mjpegUrl;
+    if (isExternalHttpMjpeg && mjpegUrl) {
+        if (proxyStage === 0) {
+            baseMjpegSrc = primaryProxy;
+        } else if (proxyStage === 1) {
+            baseMjpegSrc = secondaryProxy ?? mjpegUrl;
+        } else {
+            baseMjpegSrc = mjpegUrl;
+        }
+    }
 
     const effectiveMjpegSrc =
         baseMjpegSrc && retryNonce > 0
@@ -377,8 +478,8 @@ export const CameraPreview = forwardRef<
                         src={effectiveMjpegSrc}
                         alt="Luồng video ESP32-CAM"
                         onError={() => {
-                            if (usingStreamProxy) {
-                                setUseDirectFallback(true);
+                            if (isExternalHttpMjpeg && proxyStage < maxProxyStage) {
+                                setProxyStage((stage) => Math.min(maxProxyStage, stage + 1) as 0 | 1 | 2);
                             } else {
                                 setPlaybackError(true);
                             }
@@ -437,7 +538,7 @@ export const CameraPreview = forwardRef<
                             size="small"
                             onClick={() => {
                                 setPlaybackError(false);
-                                setUseDirectFallback(false);
+                                setProxyStage(0);
                                 setRetryNonce((value) => value + 1);
                                 if (videoRef.current && stream) void videoRef.current.play();
                             }}

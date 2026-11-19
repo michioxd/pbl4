@@ -22,17 +22,6 @@ export declare const gatesRouter: import("@trpc/server").TRPCBuiltRouter<{
         };
         output: AsyncIterable<RfidProcessStatus, void, any>;
         meta: object;
-        errorShape: {
-            message: string;
-            data: {
-                stack: undefined;
-                zodError: z.typeToFlattenedError<any, string> | null;
-                code: import("@trpc/server").TRPC_ERROR_CODE_KEY;
-                httpStatus: number;
-                path?: string;
-            };
-            code: import("@trpc/server").TRPC_ERROR_CODE_NUMBER;
-        };
     }>;
     preview: import("@trpc/server").TRPCSubscriptionProcedure<{
         input: void;
@@ -54,17 +43,6 @@ export declare const gatesRouter: import("@trpc/server").TRPCBuiltRouter<{
             rawPayload?: Record<string, unknown> | undefined;
         }, void, any>;
         meta: object;
-        errorShape: {
-            message: string;
-            data: {
-                stack: undefined;
-                zodError: z.typeToFlattenedError<any, string> | null;
-                code: import("@trpc/server").TRPC_ERROR_CODE_KEY;
-                httpStatus: number;
-                path?: string;
-            };
-            code: import("@trpc/server").TRPC_ERROR_CODE_NUMBER;
-        };
     }>;
     list: import("@trpc/server").TRPCQueryProcedure<{
         input: {
@@ -85,17 +63,6 @@ export declare const gatesRouter: import("@trpc/server").TRPCBuiltRouter<{
             total: number;
         };
         meta: object;
-        errorShape: {
-            message: string;
-            data: {
-                stack: undefined;
-                zodError: z.typeToFlattenedError<any, string> | null;
-                code: import("@trpc/server").TRPC_ERROR_CODE_KEY;
-                httpStatus: number;
-                path?: string;
-            };
-            code: import("@trpc/server").TRPC_ERROR_CODE_NUMBER;
-        };
     }>;
     detections: import("@trpc/server").TRPCQueryProcedure<{
         input: {
@@ -124,17 +91,6 @@ export declare const gatesRouter: import("@trpc/server").TRPCBuiltRouter<{
             total: number;
         };
         meta: object;
-        errorShape: {
-            message: string;
-            data: {
-                stack: undefined;
-                zodError: z.typeToFlattenedError<any, string> | null;
-                code: import("@trpc/server").TRPC_ERROR_CODE_KEY;
-                httpStatus: number;
-                path?: string;
-            };
-            code: import("@trpc/server").TRPC_ERROR_CODE_NUMBER;
-        };
     }>;
     save: import("@trpc/server").TRPCMutationProcedure<{
         input: {
@@ -148,17 +104,6 @@ export declare const gatesRouter: import("@trpc/server").TRPCBuiltRouter<{
             id: string;
         };
         meta: object;
-        errorShape: {
-            message: string;
-            data: {
-                stack: undefined;
-                zodError: z.typeToFlattenedError<any, string> | null;
-                code: import("@trpc/server").TRPC_ERROR_CODE_KEY;
-                httpStatus: number;
-                path?: string;
-            };
-            code: import("@trpc/server").TRPC_ERROR_CODE_NUMBER;
-        };
     }>;
     remove: import("@trpc/server").TRPCMutationProcedure<{
         input: {
@@ -169,17 +114,6 @@ export declare const gatesRouter: import("@trpc/server").TRPCBuiltRouter<{
             id: string;
         };
         meta: object;
-        errorShape: {
-            message: string;
-            data: {
-                stack: undefined;
-                zodError: z.typeToFlattenedError<any, string> | null;
-                code: import("@trpc/server").TRPC_ERROR_CODE_KEY;
-                httpStatus: number;
-                path?: string;
-            };
-            code: import("@trpc/server").TRPC_ERROR_CODE_NUMBER;
-        };
     }>;
     cameras: import("@trpc/server").TRPCQueryProcedure<{
         input: {
@@ -194,17 +128,6 @@ export declare const gatesRouter: import("@trpc/server").TRPCBuiltRouter<{
             createdAt: Date;
         }[];
         meta: object;
-        errorShape: {
-            message: string;
-            data: {
-                stack: undefined;
-                zodError: z.typeToFlattenedError<any, string> | null;
-                code: import("@trpc/server").TRPC_ERROR_CODE_KEY;
-                httpStatus: number;
-                path?: string;
-            };
-            code: import("@trpc/server").TRPC_ERROR_CODE_NUMBER;
-        };
     }>;
     stream: import("@trpc/server").TRPCQueryProcedure<{
         input: {
@@ -225,17 +148,6 @@ export declare const gatesRouter: import("@trpc/server").TRPCBuiltRouter<{
             };
         };
         meta: object;
-        errorShape: {
-            message: string;
-            data: {
-                stack: undefined;
-                zodError: z.typeToFlattenedError<any, string> | null;
-                code: import("@trpc/server").TRPC_ERROR_CODE_KEY;
-                httpStatus: number;
-                path?: string;
-            };
-            code: import("@trpc/server").TRPC_ERROR_CODE_NUMBER;
-        };
     }>;
     ingest: import("@trpc/server").TRPCMutationProcedure<{
         input: {
@@ -260,17 +172,6 @@ export declare const gatesRouter: import("@trpc/server").TRPCBuiltRouter<{
             duplicate: boolean;
         };
         meta: object;
-        errorShape: {
-            message: string;
-            data: {
-                stack: undefined;
-                zodError: z.typeToFlattenedError<any, string> | null;
-                code: import("@trpc/server").TRPC_ERROR_CODE_KEY;
-                httpStatus: number;
-                path?: string;
-            };
-            code: import("@trpc/server").TRPC_ERROR_CODE_NUMBER;
-        };
     }>;
     verify: import("@trpc/server").TRPCMutationProcedure<{
         input: {
@@ -282,16 +183,5 @@ export declare const gatesRouter: import("@trpc/server").TRPCBuiltRouter<{
             ok: boolean;
         };
         meta: object;
-        errorShape: {
-            message: string;
-            data: {
-                stack: undefined;
-                zodError: z.typeToFlattenedError<any, string> | null;
-                code: import("@trpc/server").TRPC_ERROR_CODE_KEY;
-                httpStatus: number;
-                path?: string;
-            };
-            code: import("@trpc/server").TRPC_ERROR_CODE_NUMBER;
-        };
     }>;
 }>>;

@@ -1,7 +1,7 @@
 # Sơ đồ Nối Mạch Toàn Hệ Thống (Hardware Wiring Guide — PBL4 Smart Parking)
 
 Tài liệu này mô tả chi tiết sơ đồ đấu nối hoàn chỉnh cho:
-1. **1x ESP32 Controller (`embedded/esp32-controller`)**: điều khiển 2 LCD 2004, RFID RC522, 2 Servo Barrier và **4 cảm biến vị trí đỗ MH-Sensor-Series (Flying Fish)**.
+1. **1x ESP32 Controller (`embedded/esp32-controller`)**: điều khiển 2 LCD 2004, RFID RC522, **Còi báo hiệu Buzzer (`GPIO 4`)**, 2 Servo Barrier và **4 cảm biến vị trí đỗ MH-Sensor-Series (Flying Fish)**.
 2. **2x ESP32-CAM AI-Thinker**: Camera #1 Cổng Vào (`embedded/esp32-cam`) và Camera #2 Cổng Ra (`embedded/esp32-cam-exit`).
 
 ---
@@ -33,6 +33,9 @@ Tài liệu này mô tả chi tiết sơ đồ đấu nối hoàn chỉnh cho:
  [2x Servo Barrier]  |                                          |
   * Nguồn ngoài 5V   |  GPIO 13 ---> PWM Servo Cổng Vào         |
     (>= 2A, chung GND)| GPIO 14 ---> PWM Servo Cổng Ra          |
+                     |                                          |
+ [1x Active Buzzer]  |  GPIO 4  ---> Chân (+) / I/O Còi Buzzer  |
+  * GND ---> GND     |  (1 chiếc dùng chung: mặc định/đúng/sai) |
                      +------------------------------------------+
                                   | Common GND bắt buộc nối chung
 ```
@@ -91,6 +94,25 @@ Mỗi cảm biến Flying Fish có 3 chân: **`VCC`**, **`GND`**, **`OUT`**.
 Mặc định trong firmware để `false` để ưu tiên 4 cảm biến slot Flying Fish. Nếu muốn gắn thêm:
 - IR phát hiện xe cổng vào: `GPIO 25`
 - IR phát hiện xe cổng ra: `GPIO 26`
+
+### [E] Còi Báo Hiệu Buzzer (Active Buzzer 3.3V–5V — GPIO 4)
+Dùng **1 còi Active Buzzer** (loại tự phát tiếng khi cấp mức `HIGH`) gắn chung cho cả hệ thống đọc thẻ RFID:
+
+| Loại Buzzer | Chân tín hiệu / Dương | Chân Âm (`-`) | Chân nguồn (`VCC`, nếu có 3 chân) |
+| :--- | :--- | :--- | :--- |
+| **Buzzer Active 2 chân (`+` / `-`)** | Chân dài `(+)`: nối **`GPIO 4`** | Chân ngắn `(-)`: nối **`GND`** | *(Không có)* |
+| **Module Buzzer 3 chân (`VCC / GND / I/O`)** | Chân **`I/O` (hoặc `S`)**: nối **`GPIO 4`** | Chân **`GND`**: nối **`GND`** | **`VCC`**: nối **`3V3`** (hoặc `5V`) |
+
+> **Lưu ý nếu dùng module Buzzer kích mức `LOW`** (cắm vào là kêu liên tục): mở file `embedded/esp32-controller/esp32-controller.ino` và đổi `#define BUZZER_ACTIVE_HIGH 1` thành `0`. Nếu dùng **Active Buzzer 2 chân thường** hoặc module kích `HIGH`, giữ nguyên `1`.
+
+#### Quy ước 3 kiểu tiếng còi phản hồi:
+| Tình huống | Kiểu âm thanh | Thời lượng | Nguồn kích hoạt |
+| :--- | :--- | :--- | :--- |
+| **Vừa quẹt thẻ RFID (Mặc định)** | **Bíp 1 cái ngắn** | `1 × 80ms` | Ngay lập tức tại ESP32 (`0ms` độ trễ) |
+| **Quẹt thẻ ĐÚNG / Hợp lệ** | **Bíp 2 cái nhanh** | `2 × 70ms` (nghỉ `60ms`) | Server gửi `parking/cmd/buzzer` (`pattern: "success"`) |
+| **Quẹt thẻ SAI / Từ chối / Lỗi** | **Bíp 1 cái dài** | `1 × 600ms` | Server gửi `parking/cmd/buzzer` (`pattern: "error"`) |
+
+> Có thể gõ `BUZZER:TAP`, `BUZZER:OK`, `BUZZER:ERR` trong **Serial Monitor (115200 baud)** để test nhanh 3 kiểu tiếng còi.
 
 ---
 

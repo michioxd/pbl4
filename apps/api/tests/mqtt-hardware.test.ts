@@ -55,7 +55,7 @@ describe("MQTT Hardware Broker & Controller", () => {
         // Verify SUBACK (0x90)
         expect(writtenBuffers[1]?.[0]).toBe(0x90);
 
-        // 3. Server sends LCD and Barrier commands
+        // 3. Server sends LCD, Barrier, and Buzzer commands
         hardwareController.sendLcdMessage(1, [
             "== XE VAO HOP LE ==",
             "BS: 29AB22658",
@@ -63,12 +63,23 @@ describe("MQTT Hardware Broker & Controller", () => {
             "TRONG: 16/20 CHO",
         ]);
         await hardwareController.sendBarrierCommand("ENTRY", "OPEN", 5000);
+        const tapBeep = hardwareController.sendRfidFeedbackBeep("tap");
+        const okBeep = hardwareController.sendRfidFeedbackBeep("success");
+        const errBeep = hardwareController.sendRfidFeedbackBeep("error");
+
+        expect(tapBeep.sent).toBe(true);
+        expect(okBeep.sent).toBe(true);
+        expect(errBeep.sent).toBe(true);
 
         const allSentText = Buffer.concat(writtenBuffers).toString("utf8");
         expect(allSentText).toContain("parking/cmd/lcd");
         expect(allSentText).toContain("29AB22658");
         expect(allSentText).toContain("parking/cmd/barrier");
         expect(allSentText).toContain('"action":"OPEN"');
+        expect(allSentText).toContain("parking/cmd/buzzer");
+        expect(allSentText).toContain('"pattern":"tap","count":1,"durationMs":80');
+        expect(allSentText).toContain('"pattern":"success","count":2,"durationMs":70');
+        expect(allSentText).toContain('"pattern":"error","count":1,"durationMs":600');
     });
 });
 

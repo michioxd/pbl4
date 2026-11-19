@@ -1,4 +1,5 @@
 from collections import Counter, defaultdict, deque
+from contextlib import nullcontext
 import logging
 from pathlib import Path
 import re
@@ -65,6 +66,8 @@ class PlateRecognizer:
     def __init__(self, detector_path: str = "", ocr_path: str = "") -> None:
         import torch
 
+        torch.set_num_threads(min(4, max(2, (os.cpu_count() or 4) // 2)))
+
         root = Path(__file__).resolve().parent
 
         detector_file = Path(detector_path) if detector_path else (root / "model" / "LP_detector_nano_61.pt")
@@ -88,11 +91,14 @@ class PlateRecognizer:
             hub_repo, "custom", path=str(detector_file), source=hub_source
         )
         self.detector.conf = 0.20
+        self.detector.eval()
         LOGGER.info("Loading OCR model: %s", ocr_file)
         self.ocr = torch.hub.load(
             hub_repo, "custom", path=str(ocr_file), source=hub_source
         )
         self.ocr.conf = 0.40
+        self.ocr.eval()
+        self._fast_tilt_cycle = 0
 
         self.latest_frame: bytes | None = None
         self.latest_raw_frame: Any = None
@@ -304,19 +310,34 @@ class PlateRecognizer:
                 self.latest_frame = image.tobytes()
                 self.latest_raw_frame = frame
 
+    @staticmethod
+    def _extract_det_rows(out: Any) -> list[Any]:
+        xyxy = getattr(out, "xyxy", None)
+        if xyxy is not None and len(xyxy) > 0 and hasattr(xyxy[0], "detach"):
+            return xyxy[0].detach().cpu().tolist()
+        return out.pandas().xyxy[0].values.tolist()
+
     def _ocr_crop(self, crop: Any, *, fast: bool = False) -> tuple[str, float]:
-        """Đọc biển số trên crop qua đa biến thể (phối cảnh, xoay tự động, đa góc, trượt nghiêng)."""
+        """Đọc biển số trên crop qua biến thể lazy (dừng sớm ngay khi đủ độ tin cậy)."""
         if crop is None or crop.size == 0:
             return "", 0.0
 
         best_plate = ""
         best_score = -1.0
         best_ocr_conf = 0.0
-        variants = utils_rotate.generate_plate_variants(crop, fast=fast)
-        for _, variant in variants:
+        fallback_plate = ""
+        fallback_conf = 0.0
+
+        for _, variant in utils_rotate.iter_plate_variants(crop, fast=fast):
             raw, ocr_conf = helper.read_plate_detailed(self.ocr, variant)
             candidate = normalize_plate(raw)
-            if not candidate or candidate == "UNKNOWN" or len(candidate.replace("-", "")) < 7:
+            if not candidate or candidate == "UNKNOWN":
+                continue
+            alnum_len = len(candidate.replace("-", ""))
+            if alnum_len >= 6 and not fallback_plate:
+                fallback_plate = candidate
+                fallback_conf = ocr_conf if ocr_conf > 0 else 0.50
+            if alnum_len < 7:
                 continue
             score = helper.score_plate_candidate(candidate, ocr_conf)
             if score <= 0:
@@ -326,31 +347,32 @@ class PlateRecognizer:
                 best_plate = candidate
                 best_ocr_conf = ocr_conf
             # Dừng sớm nếu đã đọc được biển chuẩn VN 8-9 ký tự với độ tin cậy cao
-            if len(candidate.replace("-", "")) >= 8 and ocr_conf >= 0.72:
+            if alnum_len >= 8 and ocr_conf >= 0.72:
+                break
+            if fast and alnum_len >= 7 and ocr_conf >= 0.65:
                 break
 
         if best_plate:
             return best_plate, best_ocr_conf
-
-        # Fallback giữ nguyên cho trường hợp biển số đặc biệt 4-6 ký tự
-        for _, variant in variants[:6]:
-            raw = helper.read_plate(self.ocr, variant)
-            candidate = normalize_plate(raw)
-            if candidate and candidate != "UNKNOWN" and len(candidate.replace("-", "")) >= 6:
-                return candidate, 0.50
+        if fallback_plate:
+            return fallback_plate, fallback_conf
         return "", 0.0
 
-    def _detect_on_frame(self, src_frame: Any) -> tuple[list[Any], float, float]:
+    def _detect_on_frame(
+        self, src_frame: Any, infer_size: int = 640, min_conf: float = 0.0
+    ) -> tuple[list[Any], float, float]:
         sh, sw = src_frame.shape[:2]
         proc = src_frame
         sx, sy = 1.0, 1.0
-        if sw > 640:
-            nw = 640
-            nh = int(sh * 640 / sw)
+        if sw > infer_size:
+            nw = infer_size
+            nh = max(1, int(sh * infer_size / sw))
             proc = cv2.resize(src_frame, (nw, nh))
             sx = sw / nw
             sy = sh / nh
-        dets = self.detector(proc, size=640).pandas().xyxy[0].values.tolist()
+        dets = self._extract_det_rows(self.detector(proc, size=infer_size))
+        if min_conf > 0.0:
+            dets = [d for d in dets if len(d) <= 4 or float(d[4]) >= min_conf]
         return dets, sx, sy
 
     def _collect_plates_from_detections(
@@ -362,10 +384,17 @@ class PlateRecognizer:
         sy: float,
         orig_w: int,
         orig_h: int,
+        *,
+        fast: bool = False,
     ) -> list[dict[str, Any]]:
         sh, sw = src_frame.shape[:2]
         collected: list[dict[str, Any]] = []
-        for detection in det_list:
+        top_dets = sorted(
+            det_list,
+            key=lambda d: float(d[4]) if len(d) > 4 else 1.0,
+            reverse=True,
+        )[:3]
+        for detection in top_dets:
             px1, py1, px2, py2 = map(int, detection[:4])
             sx1 = max(0, int(px1 * sx))
             sy1 = max(0, int(py1 * sy))
@@ -381,7 +410,7 @@ class PlateRecognizer:
             if crop.size == 0:
                 continue
 
-            plate, ocr_conf = self._ocr_crop(crop, fast=False)
+            plate, ocr_conf = self._ocr_crop(crop, fast=fast)
             if not plate or len(plate.replace("-", "")) < 6:
                 continue
 
@@ -415,32 +444,58 @@ class PlateRecognizer:
             })
         return collected
 
-    def detect_plates(self, frame: Any) -> list[dict[str, Any]]:
+    def detect_plates(self, frame: Any, *, fast: bool = False) -> list[dict[str, Any]]:
         """
-        Nhận diện biển số từ frame bằng YOLOv5 + OCR (chống nghiêng/méo phối cảnh toàn diện).
-        Sử dụng lock để đảm bảo an toàn khi gọi đồng thời từ luồng stream và HTTP /detect.
+        Nhận diện biển số từ frame bằng YOLOv5 + OCR (chống nghiêng/méo phối cảnh).
+        Khi fast=True (chế độ quét tự động), ưu tiên độ trễ thấp (size=416, giảm quét góc xoay).
         """
         if frame is None:
             return []
 
-        with self._infer_lock:
+        infer_ctx = nullcontext()
+        try:
+            import torch
+            infer_ctx = torch.inference_mode()
+        except Exception:
+            pass
+
+        infer_size = 416 if fast else 640
+        min_conf = 0.30 if fast else 0.0
+
+        with self._infer_lock, infer_ctx:
             orig_h, orig_w = frame.shape[:2]
-            detections, scale_x, scale_y = self._detect_on_frame(frame)
+            detections, scale_x, scale_y = self._detect_on_frame(
+                frame, infer_size=infer_size, min_conf=min_conf
+            )
             if detections:
                 results = self._collect_plates_from_detections(
-                    detections, None, frame, scale_x, scale_y, orig_w, orig_h
+                    detections, None, frame, scale_x, scale_y, orig_w, orig_h, fast=fast
                 )
                 if results:
                     return results
 
+            if fast:
+                cycle = getattr(self, "_fast_tilt_cycle", 0) + 1
+                self._fast_tilt_cycle = cycle
+                if cycle % 3 != 0:
+                    return []
+                angle = (-25, 25, -45, 45)[(cycle // 3) % 4]
+                rot_frame, rot_mat = utils_rotate.rotate_image_with_matrix(frame, angle, expand=True)
+                r_dets, rsx, rsy = self._detect_on_frame(rot_frame, infer_size=416, min_conf=0.32)
+                if not r_dets:
+                    return []
+                return self._collect_plates_from_detections(
+                    r_dets, rot_mat, rot_frame, rsx, rsy, orig_w, orig_h, fast=True
+                )
+
             # Nếu ảnh gốc 0° không bắt được biển hoặc OCR trượt do góc quá nghiêng, quét khung xoay +-25°, +-45°
             for angle in (-25, 25, -45, 45):
                 rot_frame, rot_mat = utils_rotate.rotate_image_with_matrix(frame, angle, expand=True)
-                r_dets, rsx, rsy = self._detect_on_frame(rot_frame)
+                r_dets, rsx, rsy = self._detect_on_frame(rot_frame, infer_size=640)
                 if not r_dets:
                     continue
                 results = self._collect_plates_from_detections(
-                    r_dets, rot_mat, rot_frame, rsx, rsy, orig_w, orig_h
+                    r_dets, rot_mat, rot_frame, rsx, rsy, orig_w, orig_h, fast=False
                 )
                 if results:
                     return results

@@ -1,4 +1,3 @@
-import { z } from "zod";
 export declare const manualSessionProcedures: {
     parked: import("@trpc/server").TRPCQueryProcedure<{
         input: {
@@ -35,17 +34,6 @@ export declare const manualSessionProcedures: {
             total: number;
         };
         meta: object;
-        errorShape: {
-            message: string;
-            data: {
-                stack: undefined;
-                zodError: z.typeToFlattenedError<any, string> | null;
-                code: import("@trpc/server").TRPC_ERROR_CODE_KEY;
-                httpStatus: number;
-                path?: string;
-            };
-            code: import("@trpc/server").TRPC_ERROR_CODE_NUMBER;
-        };
     }>;
     manualExit: import("@trpc/server").TRPCMutationProcedure<{
         input: {
@@ -59,16 +47,5 @@ export declare const manualSessionProcedures: {
             paymentStatus: "PAID" | "UNPAID";
         };
         meta: object;
-        errorShape: {
-            message: string;
-            data: {
-                stack: undefined;
-                zodError: z.typeToFlattenedError<any, string> | null;
-                code: import("@trpc/server").TRPC_ERROR_CODE_KEY;
-                httpStatus: number;
-                path?: string;
-            };
-            code: import("@trpc/server").TRPC_ERROR_CODE_NUMBER;
-        };
     }>;
 };

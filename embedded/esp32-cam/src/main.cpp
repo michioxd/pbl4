@@ -1,3 +1,4 @@
+#ifdef PLATFORMIO
 #include <Arduino.h>
 #include <atomic>
 #include <Preferences.h>
@@ -743,3 +744,4 @@ void loop()
     }
     delay(2);
 }
+#endif

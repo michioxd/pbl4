@@ -237,10 +237,16 @@ async function syncHardwareControllerCommand(
             };
         }
         case "buzzer.beep": {
-            mqttBroker.publish("parking/cmd/buzzer", {
+            const pattern =
+                typeof payload.pattern === "string" && ["tap", "success", "error"].includes(payload.pattern)
+                    ? (payload.pattern as "tap" | "success" | "error")
+                    : undefined;
+            hardwareController.sendBuzzerCommand({
                 commandId,
-                count: Number(payload.count ?? 2),
-                durationMs: Number(payload.durationMs ?? 150),
+                pattern,
+                count: payload.count !== undefined ? Number(payload.count) : undefined,
+                durationMs: payload.durationMs !== undefined ? Number(payload.durationMs) : undefined,
+                gapMs: payload.gapMs !== undefined ? Number(payload.gapMs) : undefined,
             });
             return {
                 commandId,

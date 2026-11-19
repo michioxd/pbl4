@@ -53,6 +53,7 @@ export interface LiveHardwareState {
     irExitSafety: boolean;
     lastRfidUid: string | null;
     lastRfidAt: string | null;
+    rfidEnrollUntil: string | null;
     lastActionMessage: string | null;
     entryScreenMessage: string;
     exitScreenMessage: string;
@@ -66,6 +67,7 @@ declare class HardwareController {
     private pendingExit;
     private entryResetTimer;
     private exitResetTimer;
+    private enrollTimer;
     private lastTelemetrySavedAt;
     private initialized;
     init(): void;
@@ -98,6 +100,7 @@ declare class HardwareController {
         irExitSafety: boolean;
         lastRfidUid: string | null;
         lastRfidAt: string | null;
+        rfidEnrollUntil: string | null;
         lastActionMessage: string | null;
         entryScreenMessage: string;
         exitScreenMessage: string;
@@ -126,6 +129,20 @@ declare class HardwareController {
     refreshExitIdleDisplay(): Promise<void>;
     refreshIdleDisplays(): Promise<void>;
     sendLcdMessage(lcd: 1 | 2, lines: [string, string, string, string], commandId?: string): number;
+    sendBuzzerCommand(params: {
+        pattern?: "tap" | "success" | "error";
+        count?: number;
+        durationMs?: number;
+        gapMs?: number;
+        commandId?: string;
+    }): {
+        sent: boolean;
+        commandId: string;
+    };
+    sendRfidFeedbackBeep(pattern: "tap" | "success" | "error"): {
+        sent: boolean;
+        commandId: string;
+    };
     sendBarrierCommand(gate: "ENTRY" | "EXIT", action: "OPEN" | "CLOSE", autoCloseMs?: number, commandId?: string): Promise<number>;
     /**
      * Logic mục 1 & 3: Xử lý khi camera detect biển số ở cổng vào hoặc cổng ra.
@@ -181,21 +198,24 @@ declare class HardwareController {
      *      + Thông báo: "Chi phí: ..., chúc thượng lộ bình an"
      *      + => log
      */
+    recordRfidRead(uid: string): {
+        uid: string;
+        capturedByEnroll: boolean;
+    };
+    startRfidEnrollment(durationMs?: number): {
+        enrollUntil: string;
+        lastRfidUid: string | null;
+        lastRfidAt: string | null;
+    };
+    cancelRfidEnrollment(): {
+        ok: boolean;
+    };
     processRfidTap(params: {
         uid: string;
         gateHint?: "AUTO" | "ENTRY" | "EXIT";
         plateOverride?: string;
         source?: string;
     }): Promise<{
-        ok: boolean;
-        direction: "ENTRY";
-        uid: string;
-        licensePlate: string;
-        message: string;
-        sessionId?: undefined;
-        freeSpaces?: undefined;
-        totalSpaces?: undefined;
-    } | {
         ok: boolean;
         direction: "ENTRY";
         sessionId: string;
@@ -236,6 +256,12 @@ declare class HardwareController {
         durationMinutes: number;
         freeSpaces: number;
         totalSpaces: number;
+        message: string;
+    } | {
+        ok: boolean;
+        direction: "ENTRY";
+        uid: string;
+        licensePlate: string;
         message: string;
     }>;
     private executeEntryFlow;

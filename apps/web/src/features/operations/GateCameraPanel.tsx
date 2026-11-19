@@ -25,6 +25,9 @@ import {
     Dns as RelayIcon,
     CreditCard as CreditCardIcon,
     Tv as TvIcon,
+    Flip as FlipIcon,
+    FlashOn as FlashIcon,
+    OpenInNew as OpenInNewIcon,
 } from "@mui/icons-material";
 import { api, realtimeApi, refresh } from "../../services/api";
 import { Panel, Status } from "../../shared/ui";
@@ -72,6 +75,37 @@ function normalizeEsp32InputUrl(raw: string): string {
         return url;
     }
     return url;
+}
+
+const ESP32_RESOLUTIONS = [
+    { res: "QQVGA", framesize: 1, label: "QQVGA (160×120) — Siêu nhanh (~40+ FPS)" },
+    { res: "HQVGA", framesize: 3, label: "HQVGA (240×176) — Rất mượt (~35+ FPS)" },
+    { res: "QVGA", framesize: 5, label: "QVGA (320×240) — Chuẩn Arduino (30+ FPS)" },
+    { res: "CIF", framesize: 6, label: "CIF (400×296) — Cân bằng FPS & AI (25–30 FPS)" },
+    { res: "HVGA", framesize: 7, label: "HVGA (480×320) — Trung bình (20–25 FPS)" },
+    { res: "VGA", framesize: 8, label: "VGA (640×480) — Rõ nét (15–25 FPS)" },
+    { res: "SVGA", framesize: 9, label: "SVGA (800×600) — Độ nét cao (10–15 FPS)" },
+    { res: "XGA", framesize: 10, label: "XGA (1024×768)" },
+    { res: "HD", framesize: 11, label: "HD (1280×720)" },
+    { res: "SXGA", framesize: 12, label: "SXGA (1280×1024)" },
+    { res: "UXGA", framesize: 13, label: "UXGA (1600×1200)" },
+] as const;
+
+const ESP32_QUALITIES = [
+    { quality: 10, label: "10 — Rất nét (Nặng)" },
+    { quality: 14, label: "14 — Chuẩn (Khuyên dùng)" },
+    { quality: 20, label: "20 — Mượt nhẹ (Tăng FPS)" },
+    { quality: 28, label: "28 — Siêu nhẹ (Wi-Fi yếu)" },
+    { quality: 36, label: "36 — Tối đa FPS" },
+] as const;
+
+function getEsp32WebOrigin(rawUrl: string): string | null {
+    try {
+        const parsed = new URL(normalizeEsp32InputUrl(rawUrl));
+        return `${parsed.protocol}//${parsed.hostname}`;
+    } catch {
+        return null;
+    }
 }
 
 export function GateCameraPanel({
@@ -123,6 +157,28 @@ export function GateCameraPanel({
         }
     });
     const [activeEsp32Url, setActiveEsp32Url] = useState(() => normalizeEsp32InputUrl(esp32Url));
+    const [esp32Res, setEsp32Res] = useState<string>(() => {
+        try {
+            const saved = window.localStorage.getItem(`pbl4_cam_res_${direction}`);
+            if (saved && ESP32_RESOLUTIONS.some((r) => r.res === saved)) return saved;
+        } catch {
+            // ignore
+        }
+        return "QVGA";
+    });
+    const [esp32Quality, setEsp32Quality] = useState<number>(() => {
+        try {
+            const saved = Number(window.localStorage.getItem(`pbl4_cam_qual_${direction}`));
+            if (Number.isFinite(saved) && saved >= 4 && saved <= 63) return saved;
+        } catch {
+            // ignore
+        }
+        return 14;
+    });
+    const [esp32VFlip, setEsp32VFlip] = useState(false);
+    const [esp32HMirror, setEsp32HMirror] = useState(false);
+    const [esp32Flash, setEsp32Flash] = useState(false);
+    const [isApplyingCamConfig, setIsApplyingCamConfig] = useState(false);
     const [localStream, setLocalStream] = useState<MediaStream | null>(null);
     const [autoDetect, setAutoDetect] = useState(direction === "ENTRY");
     const [isDetecting, setIsDetecting] = useState(false);
@@ -299,30 +355,106 @@ export function GateCameraPanel({
         } catch {
             // ignore
         }
+    };
+
+    const applyEsp32CameraConfig = async (
+        overrides?: Partial<{
+            res: string;
+            quality: number;
+            vflip: boolean;
+            hmirror: boolean;
+            flash: boolean;
+        }>,
+    ) => {
+        const nextRes = overrides?.res ?? esp32Res;
+        const nextQuality = overrides?.quality ?? esp32Quality;
+        const nextVFlip = overrides?.vflip ?? esp32VFlip;
+        const nextHMirror = overrides?.hmirror ?? esp32HMirror;
+        const nextFlash = overrides?.flash ?? esp32Flash;
+
+        if (overrides?.res !== undefined) {
+            setEsp32Res(nextRes);
+            try {
+                window.localStorage.setItem(`pbl4_cam_res_${direction}`, nextRes);
+            } catch {
+                // ignore
+            }
+        }
+        if (overrides?.quality !== undefined) {
+            setEsp32Quality(nextQuality);
+            try {
+                window.localStorage.setItem(`pbl4_cam_qual_${direction}`, String(nextQuality));
+            } catch {
+                // ignore
+            }
+        }
+        if (overrides?.vflip !== undefined) setEsp32VFlip(nextVFlip);
+        if (overrides?.hmirror !== undefined) setEsp32HMirror(nextHMirror);
+        if (overrides?.flash !== undefined) setEsp32Flash(nextFlash);
+
+        const resEntry = ESP32_RESOLUTIONS.find((r) => r.res === nextRes) ?? ESP32_RESOLUTIONS[2];
         const targetCameraId = camera?.id || defaultCameraId;
-        fetch("/detector/switch", {
-            method: "POST",
-            headers: { "Content-Type": "application/json" },
-            body: JSON.stringify({ stream: normalized, camera_id: targetCameraId }),
-        }).catch(() => {});
+        const streamTarget = activeEsp32Url || normalizeEsp32InputUrl(esp32Url);
+        const esp32Origin = getEsp32WebOrigin(streamTarget);
+
+        if (esp32Origin) {
+            const directQs = new URLSearchParams({
+                res: nextRes,
+                framesize: String(resEntry.framesize),
+                quality: String(nextQuality),
+                vflip: nextVFlip ? "1" : "0",
+                hmirror: nextHMirror ? "1" : "0",
+                flash: nextFlash ? "1" : "0",
+            });
+            fetch(`${esp32Origin}/control?${directQs.toString()}`, { mode: "no-cors" }).catch(() => {});
+        }
+
+        setIsApplyingCamConfig(true);
+        try {
+            const response = await fetch("/detector/camera_control", {
+                method: "POST",
+                headers: { "Content-Type": "application/json" },
+                body: JSON.stringify({
+                    camera_id: targetCameraId,
+                    stream_url: streamTarget,
+                    res: nextRes,
+                    framesize: resEntry.framesize,
+                    quality: nextQuality,
+                    vflip: nextVFlip ? 1 : 0,
+                    hmirror: nextHMirror ? 1 : 0,
+                    flash: nextFlash ? 1 : 0,
+                }),
+            });
+            if (response.ok) {
+                const data = await response.json();
+                if (data.success) {
+                    const shortRes = resEntry.label.split(" — ")[0];
+                    setDetectMessage(`✔ Đã áp dụng cấu hình camera: ${shortRes} • Quality ${nextQuality}`);
+                } else {
+                    setDetectMessage(
+                        `⚠ Chưa áp dụng được cấu hình ESP32-CAM: ${data.error || "Camera không phản hồi"}`,
+                    );
+                }
+            }
+        } catch {
+            const shortRes = resEntry.label.split(" — ")[0];
+            setDetectMessage(`✔ Đã gửi lệnh cấu hình tới camera (${shortRes} • Quality ${nextQuality})`);
+        } finally {
+            setIsApplyingCamConfig(false);
+        }
     };
 
     useEffect(() => {
         const targetCameraId = camera?.id || defaultCameraId;
-        if (cameraSource === "esp32") {
-            const timer = setTimeout(() => {
-                applyEsp32Url(esp32Url);
-            }, 300);
-            return () => clearTimeout(timer);
-        }
+        const nextStream = cameraSource === "esp32" ? activeEsp32Url : "";
         fetch("/detector/switch", {
             method: "POST",
             headers: { "Content-Type": "application/json" },
-            body: JSON.stringify({ stream: "", camera_id: targetCameraId }),
+            body: JSON.stringify({ stream: nextStream, camera_id: targetCameraId }),
         }).catch(() => {});
-    }, [cameraSource, esp32Url, camera?.id, defaultCameraId]);
+    }, [cameraSource, activeEsp32Url, camera?.id, defaultCameraId]);
 
-    async function triggerDetection(snapshotBase64?: string | null) {
+    async function triggerDetection(snapshotBase64?: string | null, options?: { fast?: boolean }) {
         if (isDetectingRef.current) return;
         const snap =
             snapshotBase64 ||
@@ -347,11 +479,15 @@ export function GateCameraPanel({
                     image: snap,
                     stream_url: cameraSource === "esp32" ? activeEsp32Url : "",
                     camera_id: targetCameraId,
-                    ingest: true,
+                    ingest: false,
+                    fast: Boolean(options?.fast),
                 }),
             });
             if (res.ok) {
                 const data = await res.json();
+                if (data.skipped) {
+                    return;
+                }
                 if (data.plates && data.plates.length > 0) {
                     const top = data.plates[0];
                     setLiveDetection(top);
@@ -426,14 +562,14 @@ export function GateCameraPanel({
         if (cameraSource === "esp32" && !activeEsp32Url) return;
         if (detectorStatus.data?.status !== "online" || detectorStatus.data?.ai_engine !== "yolov5") return;
 
-        const intervalMs = direction === "EXIT" ? 1700 : 1400;
-        const initialDelayMs = direction === "EXIT" ? 1400 : 900;
+        const intervalMs = direction === "EXIT" ? 1500 : 1200;
+        const initialDelayMs = direction === "EXIT" ? 1200 : 800;
         let active = true;
         let timerId = 0;
         const tick = async () => {
             if (!active) return;
             if (!isDetectingRef.current) {
-                await triggerDetection("");
+                await triggerDetection("", { fast: true });
             }
             if (active) {
                 timerId = window.setTimeout(tick, intervalMs);
@@ -610,24 +746,115 @@ export function GateCameraPanel({
                         </Box>
 
                         {cameraSource === "esp32" && (
-                            <Stack direction="row" spacing={1}>
-                                <TextField
-                                    fullWidth
-                                    size="small"
-                                    label={`Đường dẫn ESP32-CAM (${direction === "EXIT" ? "Cổng ra" : "Cổng vào"})`}
-                                    value={esp32Url}
-                                    onChange={(e) => setEsp32Url(e.target.value)}
-                                    helperText={`Mặc định ${direction === "EXIT" ? "Cổng ra: 192.168.1.51" : "Cổng vào: 192.168.1.50"} — Hỗ trợ chỉ nhập IP hoặc :81/stream`}
-                                />
-                                <Button
-                                    variant="outlined"
-                                    size="small"
-                                    startIcon={<SyncIcon />}
-                                    onClick={() => applyEsp32Url(esp32Url)}
-                                    sx={{ whiteSpace: "nowrap", height: 40 }}
-                                >
-                                    Kết nối
-                                </Button>
+                            <Stack spacing={1.25}>
+                                <Stack direction="row" spacing={1}>
+                                    <TextField
+                                        fullWidth
+                                        size="small"
+                                        label={`Đường dẫn ESP32-CAM (${direction === "EXIT" ? "Cổng ra" : "Cổng vào"})`}
+                                        value={esp32Url}
+                                        onChange={(e) => setEsp32Url(e.target.value)}
+                                        onKeyDown={(e) => {
+                                            if (e.key === "Enter") {
+                                                e.preventDefault();
+                                                applyEsp32Url(esp32Url);
+                                            }
+                                        }}
+                                        helperText={`Mặc định ${direction === "EXIT" ? "Cổng ra: 192.168.1.51" : "Cổng vào: 192.168.1.50"} — Hỗ trợ chỉ nhập IP hoặc :81/stream`}
+                                    />
+                                    <Button
+                                        variant="outlined"
+                                        size="small"
+                                        startIcon={<SyncIcon />}
+                                        onClick={() => applyEsp32Url(esp32Url)}
+                                        sx={{ whiteSpace: "nowrap", height: 40 }}
+                                    >
+                                        Kết nối
+                                    </Button>
+                                </Stack>
+
+                                <Stack direction={{ xs: "column", sm: "row" }} spacing={1}>
+                                    <TextField
+                                        select
+                                        fullWidth
+                                        size="small"
+                                        label="Độ phân giải (Resolution)"
+                                        value={esp32Res}
+                                        disabled={isApplyingCamConfig}
+                                        onChange={(e) => void applyEsp32CameraConfig({ res: e.target.value })}
+                                    >
+                                        {ESP32_RESOLUTIONS.map((item) => (
+                                            <MenuItem key={item.res} value={item.res}>
+                                                {item.label}
+                                            </MenuItem>
+                                        ))}
+                                    </TextField>
+                                    <TextField
+                                        select
+                                        fullWidth
+                                        size="small"
+                                        label="Độ nén JPEG (Quality)"
+                                        value={esp32Quality}
+                                        disabled={isApplyingCamConfig}
+                                        onChange={(e) =>
+                                            void applyEsp32CameraConfig({ quality: Number(e.target.value) })
+                                        }
+                                    >
+                                        {ESP32_QUALITIES.map((item) => (
+                                            <MenuItem key={item.quality} value={item.quality}>
+                                                {item.label}
+                                            </MenuItem>
+                                        ))}
+                                    </TextField>
+                                </Stack>
+
+                                <Stack direction="row" spacing={1} sx={{ flexWrap: "wrap", gap: 0.75 }}>
+                                    <Button
+                                        size="small"
+                                        variant={esp32VFlip ? "contained" : "outlined"}
+                                        startIcon={<FlipIcon />}
+                                        disabled={isApplyingCamConfig}
+                                        onClick={() => void applyEsp32CameraConfig({ vflip: !esp32VFlip })}
+                                        sx={{ textTransform: "none" }}
+                                    >
+                                        Lật dọc (V-Flip)
+                                    </Button>
+                                    <Button
+                                        size="small"
+                                        variant={esp32HMirror ? "contained" : "outlined"}
+                                        startIcon={<FlipIcon sx={{ transform: "rotate(90deg)" }} />}
+                                        disabled={isApplyingCamConfig}
+                                        onClick={() => void applyEsp32CameraConfig({ hmirror: !esp32HMirror })}
+                                        sx={{ textTransform: "none" }}
+                                    >
+                                        Lật ngang (H-Mirror)
+                                    </Button>
+                                    <Button
+                                        size="small"
+                                        variant={esp32Flash ? "contained" : "outlined"}
+                                        color={esp32Flash ? "warning" : "primary"}
+                                        startIcon={<FlashIcon />}
+                                        disabled={isApplyingCamConfig}
+                                        onClick={() => void applyEsp32CameraConfig({ flash: !esp32Flash })}
+                                        sx={{ textTransform: "none" }}
+                                    >
+                                        Đèn Flash
+                                    </Button>
+                                    {getEsp32WebOrigin(activeEsp32Url || esp32Url) && (
+                                        <Button
+                                            size="small"
+                                            variant="outlined"
+                                            component="a"
+                                            href={getEsp32WebOrigin(activeEsp32Url || esp32Url) ?? undefined}
+                                            target="_blank"
+                                            rel="noopener noreferrer"
+                                            startIcon={<OpenInNewIcon />}
+                                            sx={{ textTransform: "none" }}
+                                        >
+                                            Web Camera
+                                        </Button>
+                                    )}
+                                </Stack>
                             </Stack>
                         )}
                     </>
@@ -715,7 +942,7 @@ export function GateCameraPanel({
                             color="primary"
                             startIcon={<ScanIcon />}
                             disabled={(cameraSource === "webcam" && !localStream) || isDetecting}
-                            onClick={() => void triggerDetection()}
+                            onClick={() => void triggerDetection(undefined, { fast: false })}
                         >
                             {isDetecting ? "Đang quét…" : "Quét ngay"}
                         </Button>
@@ -724,7 +951,13 @@ export function GateCameraPanel({
 
                 {detectMessage && (
                     <Alert
-                        severity={detectMessage.startsWith("🎯") ? "success" : "info"}
+                        severity={
+                            detectMessage.startsWith("🎯") || detectMessage.startsWith("✔")
+                                ? "success"
+                                : detectMessage.startsWith("⚠")
+                                  ? "warning"
+                                  : "info"
+                        }
                         onClose={() => setDetectMessage(null)}
                         sx={{ py: 0.5 }}
                     >

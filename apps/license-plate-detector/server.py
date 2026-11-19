@@ -3,13 +3,15 @@ import json
 import logging
 import os
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
+import select
 import socket
 import sys
 import tempfile
 import threading
 import time
 from typing import Any
-from urllib.parse import parse_qs, urlparse
+from urllib.parse import parse_qs, urlencode, urlparse
+import urllib.error
 import urllib.request
 
 # Tránh lỗi ghi cache ultralytics và matplotlib
@@ -99,6 +101,19 @@ def get_recognizer() -> Any:
             _recognizer_loading = False
 
 
+def _is_client_disconnected(conn: socket.socket | None) -> bool:
+    if conn is None:
+        return True
+    try:
+        readable, _, _ = select.select([conn], [], [], 0)
+        if readable:
+            data = conn.recv(1, socket.MSG_PEEK)
+            return len(data) == 0
+        return False
+    except (OSError, ValueError):
+        return True
+
+
 class StreamWorker:
     """
     Duy trì DUY NHẤT 1 kết nối HTTP MJPEG keep-alive tới một ESP32-CAM và phân phối
@@ -123,6 +138,7 @@ class StreamWorker:
         self._fps_window_frames: int = 0
         self._subscribers: int = 0
         self._pinned_cameras: set[str] = set()
+        self._upstream_sock: socket.socket | None = None
         self._thread = threading.Thread(target=self._run_loop, daemon=True)
         self._thread.start()
 
@@ -148,7 +164,11 @@ class StreamWorker:
         with self._cond:
             self._pinned_cameras.discard(camera_id)
 
-    def should_reap(self, idle_seconds: float = 35.0) -> bool:
+    def has_pinned_cameras(self) -> bool:
+        with self._cond:
+            return bool(self._pinned_cameras)
+
+    def should_reap(self, idle_seconds: float = 15.0) -> bool:
         with self._cond:
             if self._subscribers > 0 or self._pinned_cameras:
                 return False
@@ -156,10 +176,24 @@ class StreamWorker:
 
     def stop(self):
         self._stop_event.set()
+        self.kick_upstream()
         with self._cond:
             self._cond.notify_all()
 
-    def wait_next_frame(self, last_seq: int, timeout: float = 2.0) -> tuple[int, bytes | None]:
+    def kick_upstream(self):
+        with self._cond:
+            sock_obj = getattr(self, "_upstream_sock", None)
+        if sock_obj is not None:
+            try:
+                sock_obj.shutdown(socket.SHUT_RDWR)
+            except Exception:
+                pass
+            try:
+                sock_obj.close()
+            except Exception:
+                pass
+
+    def wait_next_frame(self, last_seq: int, timeout: float = 1.5) -> tuple[int, bytes | None]:
         deadline = time.monotonic() + timeout
         with self._cond:
             while not self._stop_event.is_set() and self._frame_seq == last_seq:
@@ -197,17 +231,18 @@ class StreamWorker:
     def snapshot_status(self) -> dict[str, Any]:
         with self._cond:
             age = (time.time() - self._last_frame_ts) if self._last_frame_ts else None
+            fps_val = 0.0 if (age is not None and age > 3.5) else round(self._fps, 1)
             return {
                 "stream_url": self.stream_url,
                 "connected": self._connected,
                 "error": self._error,
-                "fps": round(self._fps, 1),
+                "fps": fps_val,
                 "subscribers": self._subscribers,
                 "frame_seq": self._frame_seq,
                 "last_frame_age_s": round(age, 2) if age is not None else None,
             }
 
-    def _publish_jpeg(self, jpg: bytes):
+    def _publish_jpeg(self, jpg: bytes, frame_count: int = 1):
         now_mono = time.monotonic()
         with self._cond:
             self._latest_jpeg = jpg
@@ -215,9 +250,9 @@ class StreamWorker:
             self._connected = True
             self._error = None
             self._last_frame_ts = time.time()
-            self._fps_window_frames += 1
+            self._fps_window_frames += max(1, frame_count)
             elapsed = now_mono - self._fps_window_start
-            if elapsed >= 1.0:
+            if elapsed >= 0.8:
                 inst_fps = self._fps_window_frames / elapsed
                 self._fps = inst_fps if self._fps <= 0.0 else (0.35 * self._fps + 0.65 * inst_fps)
                 self._fps_window_frames = 0
@@ -230,49 +265,72 @@ class StreamWorker:
             try:
                 req = urllib.request.Request(
                     self.stream_url,
-                    headers={"User-Agent": "PBL4-StreamHub/3.0", "Connection": "keep-alive"},
+                    headers={"User-Agent": "PBL4-StreamHub/3.1", "Connection": "keep-alive"},
                 )
-                with urllib.request.urlopen(req, timeout=6.0) as upstream:
+                with urllib.request.urlopen(req, timeout=8.0) as upstream:
                     raw_sock = getattr(getattr(upstream, "fp", None), "raw", None)
                     sock_obj = getattr(raw_sock, "_sock", None)
+                    with self._cond:
+                        self._upstream_sock = sock_obj
                     if sock_obj is not None:
                         try:
                             sock_obj.setsockopt(socket.IPPROTO_TCP, socket.TCP_NODELAY, 1)
-                            sock_obj.settimeout(4.0)
+                            sock_obj.settimeout(8.0)
                         except Exception:
                             pass
 
+                    read_fn = getattr(upstream, "read1", upstream.read)
                     backoff = 0.35
                     buf = bytearray()
                     with self._cond:
                         self._connected = True
                         self._error = None
 
-                    while not self._stop_event.is_set():
-                        chunk = upstream.read(8192)
-                        if not chunk:
-                            raise ConnectionError("ESP32-CAM closed stream")
-                        buf.extend(chunk)
-                        if len(buf) > 512 * 1024:
-                            last_soi = buf.rfind(b"\xff\xd8")
-                            if last_soi > 0:
-                                del buf[:last_soi]
-                            else:
-                                buf.clear()
+                    try:
+                        while not self._stop_event.is_set():
+                            chunk = read_fn(16384)
+                            if not chunk:
+                                raise ConnectionError("ESP32-CAM closed stream")
+                            buf.extend(chunk)
+                            if len(buf) > 512 * 1024:
+                                last_soi = buf.rfind(b"\xff\xd8")
+                                if last_soi > 0:
+                                    del buf[:last_soi]
+                                else:
+                                    buf.clear()
 
-                        latest_jpg = None
-                        s = buf.find(b"\xff\xd8")
-                        e = buf.find(b"\xff\xd9", s + 2) if s != -1 else -1
-                        while s != -1 and e != -1:
-                            candidate = bytes(buf[s : e + 2])
-                            del buf[: e + 2]
-                            if len(candidate) > 128:
-                                latest_jpg = candidate
+                            latest_jpg = None
+                            extracted = 0
                             s = buf.find(b"\xff\xd8")
                             e = buf.find(b"\xff\xd9", s + 2) if s != -1 else -1
+                            while s != -1 and e != -1:
+                                candidate = bytes(buf[s : e + 2])
+                                del buf[: e + 2]
+                                if len(candidate) > 128:
+                                    latest_jpg = candidate
+                                    extracted += 1
+                                s = buf.find(b"\xff\xd8")
+                                e = buf.find(b"\xff\xd9", s + 2) if s != -1 else -1
 
-                        if latest_jpg is not None:
-                            self._publish_jpeg(latest_jpg)
+                            if latest_jpg is not None:
+                                self._publish_jpeg(latest_jpg, frame_count=extracted)
+                    finally:
+                        with self._cond:
+                            if self._upstream_sock is sock_obj:
+                                self._upstream_sock = None
+            except urllib.error.HTTPError as err:
+                if self._stop_event.is_set():
+                    break
+                with self._cond:
+                    self._connected = False
+                    self._error = str(err)
+                    self._fps = 0.0
+                if 400 <= err.code < 500:
+                    wait_s = min(15.0, max(5.0, backoff * 2.0))
+                else:
+                    wait_s = backoff
+                self._stop_event.wait(wait_s)
+                backoff = min(15.0, max(wait_s, backoff * 1.5))
             except Exception as err:
                 if self._stop_event.is_set():
                     break
@@ -280,7 +338,7 @@ class StreamWorker:
                     self._connected = False
                     self._error = str(err)
                     self._fps = 0.0
-                time.sleep(backoff)
+                self._stop_event.wait(backoff)
                 backoff = min(2.5, backoff * 1.5)
 
 
@@ -292,13 +350,20 @@ class CameraStreamHub:
         self._workers: dict[str, StreamWorker] = {}
         self._camera_urls: dict[str, str] = {}
 
+    def _detach_old_camera_worker(self, camera_id: str, new_norm: str):
+        old_url = self._camera_urls.get(camera_id)
+        if old_url and old_url != new_norm and old_url in self._workers:
+            old_worker = self._workers[old_url]
+            old_worker.unpin_camera(camera_id)
+            if not old_worker.has_pinned_cameras():
+                self._workers.pop(old_url, None)
+                old_worker.stop()
+
     def get_or_create_worker(self, stream_url: str, camera_id: str | None = None) -> StreamWorker:
         norm = normalize_stream_url(stream_url)
         with self._lock:
             if camera_id:
-                old_url = self._camera_urls.get(camera_id)
-                if old_url and old_url != norm and old_url in self._workers:
-                    self._workers[old_url].unpin_camera(camera_id)
+                self._detach_old_camera_worker(camera_id, norm)
                 self._camera_urls[camera_id] = norm
             worker = self._workers.get(norm)
             if worker is None:
@@ -311,9 +376,7 @@ class CameraStreamHub:
     def set_camera_stream(self, camera_id: str, stream_url: str, pin: bool = True) -> str:
         norm = normalize_stream_url(stream_url)
         with self._lock:
-            old_url = self._camera_urls.get(camera_id)
-            if old_url and old_url != norm and old_url in self._workers:
-                self._workers[old_url].unpin_camera(camera_id)
+            self._detach_old_camera_worker(camera_id, norm)
             if not norm:
                 self._camera_urls.pop(camera_id, None)
                 return ""
@@ -372,6 +435,8 @@ stream_hub = CameraStreamHub()
 recent_sent: dict[str, float] = {}
 camera_states: dict[str, dict[str, Any]] = {}
 camera_states_lock = threading.Lock()
+_last_auto_scan_seq: dict[str, int] = {}
+_auto_scan_seq_lock = threading.Lock()
 
 
 def _update_camera_state(camera_id: str, item: dict[str, Any]):
@@ -386,52 +451,96 @@ def _update_camera_state(camera_id: str, item: dict[str, Any]):
 
 def fetch_single_esp32_frame(stream_url: str) -> Any:
     """
-    Lấy nhanh 1 frame từ ESP32-CAM (ưu tiên cổng 80 /capture để không xung đột với :81/stream,
-    hoặc đọc 1 frame đầu tiên từ luồng MJPEG).
+    Lấy nhanh 1 frame qua cổng 80 /capture của ESP32-CAM (không mở kết nối cạnh tranh tới :81/stream).
     """
     if not cv2 or not np or not stream_url:
         return None
     norm_url = normalize_stream_url(stream_url)
-    candidates = []
     try:
         parts = norm_url.split("/", 3)
         scheme = parts[0]
         host = parts[2].split(":")[0]
-        candidates.append(f"{scheme}//{host}/capture")
-        candidates.append(norm_url)
+        capture_url = f"{scheme}//{host}/capture"
     except Exception:
-        candidates.append(norm_url)
+        return None
 
-    for url in candidates:
-        try:
-            req = urllib.request.Request(url, headers={"User-Agent": "PBL4-AI-Detector/3.0"})
-            with urllib.request.urlopen(req, timeout=2.5) as resp:
-                ctype = resp.headers.get("Content-Type", "").lower()
-                if "image/jpeg" in ctype and "multipart" not in ctype:
-                    jpg = resp.read()
-                    arr = np.frombuffer(jpg, np.uint8)
-                    frame = cv2.imdecode(arr, cv2.IMREAD_COLOR)
-                    if frame is not None:
-                        return frame
-                else:
-                    buf = bytearray()
-                    deadline = time.monotonic() + 2.0
-                    while time.monotonic() < deadline:
-                        chunk = resp.read(4096)
-                        if not chunk:
-                            break
-                        buf.extend(chunk)
-                        s = buf.find(b"\xff\xd8")
-                        e = buf.find(b"\xff\xd9", s + 2) if s != -1 else -1
-                        if s != -1 and e != -1:
-                            jpg = bytes(buf[s : e + 2])
-                            arr = np.frombuffer(jpg, np.uint8)
-                            frame = cv2.imdecode(arr, cv2.IMREAD_COLOR)
-                            if frame is not None:
-                                return frame
-        except Exception:
-            continue
+    try:
+        req = urllib.request.Request(capture_url, headers={"User-Agent": "PBL4-AI-Detector/3.1"})
+        with urllib.request.urlopen(req, timeout=2.5) as resp:
+            ctype = resp.headers.get("Content-Type", "").lower()
+            if "image/jpeg" in ctype and "multipart" not in ctype:
+                jpg = resp.read()
+                arr = np.frombuffer(jpg, np.uint8)
+                frame = cv2.imdecode(arr, cv2.IMREAD_COLOR)
+                if frame is not None:
+                    return frame
+    except Exception:
+        pass
     return None
+
+
+def control_esp32_camera(
+    stream_url: str, params: dict[str, Any], camera_id: str | None = None
+) -> dict[str, Any]:
+    """Gửi lệnh chỉnh resolution/quality/vflip/hmirror/flash tới cổng 80 /control của ESP32-CAM."""
+    raw_target = stream_url or (stream_hub.get_camera_url(camera_id) if camera_id else "")
+    target = normalize_stream_url(raw_target)
+    if not target:
+        return {"ok": False, "error": "Missing ESP32-CAM stream URL"}
+    parsed_u = urlparse(target)
+    host = parsed_u.hostname
+    scheme = parsed_u.scheme or "http"
+    if not host:
+        return {"ok": False, "error": "Invalid ESP32-CAM URL"}
+
+    query_dict: dict[str, Any] = {}
+    for key in ("res", "framesize", "quality", "vflip", "hmirror", "flash", "brightness", "contrast"):
+        val = params.get(key)
+        if val is not None and str(val) != "":
+            query_dict[key] = val
+    if not query_dict:
+        return {"ok": False, "error": "No camera control parameters"}
+
+    control_base = f"{scheme}://{host}/control"
+
+    def _send_once(timeout_s: float) -> dict[str, Any]:
+        url = f"{control_base}?{urlencode(query_dict)}"
+        req = urllib.request.Request(url, headers={"User-Agent": "PBL4-AI-Detector/3.1"})
+        with urllib.request.urlopen(req, timeout=timeout_s) as resp:
+            raw_body = resp.read().decode("utf-8", errors="ignore").strip()
+            if raw_body:
+                try:
+                    data = json.loads(raw_body)
+                    if isinstance(data, dict) and data.get("ok"):
+                        return {"ok": True, "camera": data}
+                except Exception:
+                    pass
+        # Fallback tương thích firmware CameraWebServer gốc (/control?var=...&val=...)
+        var_pairs = []
+        for k in ("framesize", "quality", "vflip", "hmirror", "brightness", "contrast"):
+            if k in query_dict:
+                var_pairs.append((k, query_dict[k]))
+        if "flash" in query_dict:
+            var_pairs.append(("led_intensity", 255 if int(query_dict["flash"]) > 0 else 0))
+        for var_name, var_val in var_pairs:
+            fb_url = f"{control_base}?{urlencode({'var': var_name, 'val': var_val})}"
+            fb_req = urllib.request.Request(fb_url, headers={"User-Agent": "PBL4-AI-Detector/3.1"})
+            with urllib.request.urlopen(fb_req, timeout=timeout_s) as fb_resp:
+                fb_resp.read()
+        return {"ok": True, "camera": query_dict}
+
+    try:
+        return _send_once(2.0)
+    except Exception as first_err:
+        worker = stream_hub.get_worker_for(camera_id=camera_id, stream_url=target)
+        if worker is not None:
+            worker.kick_upstream()
+            time.sleep(0.15)
+            try:
+                return _send_once(2.5)
+            except Exception as second_err:
+                return {"ok": False, "error": str(second_err)}
+        return {"ok": False, "error": str(first_err)}
 
 
 def _build_camera_status(camera_id: str, rec: Any) -> dict[str, Any]:
@@ -551,45 +660,7 @@ class DetectorRequestHandler(BaseHTTPRequestHandler):
 
             self._enable_nodelay()
             worker = stream_hub.get_or_create_worker(target_url, camera_id=camera_id)
-            worker.add_subscriber()
-
-            try:
-                self.send_response(200)
-                self._send_cors_headers()
-                self.send_header("Content-Type", "multipart/x-mixed-replace; boundary=frame")
-                self.send_header("X-Accel-Buffering", "no")
-                self.end_headers()
-
-                last_seq = -1
-                latest_jpg = worker.get_latest_jpeg()
-                if latest_jpg is not None:
-                    last_seq = worker._frame_seq
-                    self.wfile.write(
-                        b"--frame\r\nContent-Type: image/jpeg\r\nContent-Length: "
-                        + str(len(latest_jpg)).encode("ascii")
-                        + b"\r\n\r\n"
-                        + latest_jpg
-                        + b"\r\n"
-                    )
-                    self.wfile.flush()
-
-                while not worker._stop_event.is_set():
-                    seq, jpg = worker.wait_next_frame(last_seq, timeout=3.0)
-                    if jpg is not None and seq != last_seq:
-                        last_seq = seq
-                        header = (
-                            f"--frame\r\nContent-Type: image/jpeg\r\nContent-Length: {len(jpg)}\r\n\r\n"
-                        ).encode("ascii")
-                        self.wfile.write(header)
-                        self.wfile.write(jpg)
-                        self.wfile.write(b"\r\n")
-                        self.wfile.flush()
-            except (ConnectionResetError, BrokenPipeError, OSError):
-                pass
-            except Exception as err:
-                LOGGER.warning("Lỗi stream_proxy (%s): %s", target_url, err)
-            finally:
-                worker.remove_subscriber()
+            self._stream_from_worker(worker)
 
         elif path == "/mjpeg":
             camera_id = query.get("camera_id", [current_camera_id])[0] or current_camera_id
@@ -599,46 +670,72 @@ class DetectorRequestHandler(BaseHTTPRequestHandler):
                 return
 
             self._enable_nodelay()
+            if worker is not None:
+                self._stream_from_worker(worker)
+            else:
+                self.send_response(200)
+                self._send_cors_headers()
+                self.send_header("Content-Type", "multipart/x-mixed-replace; boundary=frame")
+                self.send_header("X-Accel-Buffering", "no")
+                self.end_headers()
+                try:
+                    last_sent_frame: bytes | None = None
+                    while True:
+                        frame = recognizer.mjpeg_frame()
+                        if frame and frame is not last_sent_frame:
+                            last_sent_frame = frame
+                            header = (
+                                f"--frame\r\nContent-Type: image/jpeg\r\nContent-Length: {len(frame)}\r\n\r\n"
+                            ).encode("ascii")
+                            self.wfile.write(header + frame + b"\r\n")
+                            self.wfile.flush()
+                        elif _is_client_disconnected(self.connection):
+                            break
+                        time.sleep(0.03)
+                except (ConnectionResetError, BrokenPipeError, OSError):
+                    pass
+        else:
+            self.send_error(404, "Not Found")
+
+    def _stream_from_worker(self, worker: StreamWorker):
+        worker.add_subscriber()
+        try:
             self.send_response(200)
             self._send_cors_headers()
             self.send_header("Content-Type", "multipart/x-mixed-replace; boundary=frame")
             self.send_header("X-Accel-Buffering", "no")
             self.end_headers()
 
-            try:
-                if worker is not None:
-                    worker.add_subscriber()
-                    last_seq = -1
-                    try:
-                        while not worker._stop_event.is_set():
-                            seq, jpg = worker.wait_next_frame(last_seq, timeout=3.0)
-                            if jpg is not None and seq != last_seq:
-                                last_seq = seq
-                                self.wfile.write(
-                                    f"--frame\r\nContent-Type: image/jpeg\r\nContent-Length: {len(jpg)}\r\n\r\n".encode("ascii")
-                                )
-                                self.wfile.write(jpg)
-                                self.wfile.write(b"\r\n")
-                                self.wfile.flush()
-                    finally:
-                        worker.remove_subscriber()
+            last_seq = -1
+            latest_jpg = worker.get_latest_jpeg()
+            if latest_jpg is not None:
+                last_seq = worker._frame_seq
+                header = (
+                    f"--frame\r\nContent-Type: image/jpeg\r\nContent-Length: {len(latest_jpg)}\r\n\r\n"
+                ).encode("ascii")
+                self.wfile.write(header + latest_jpg + b"\r\n")
+                self.wfile.flush()
+
+            while not worker._stop_event.is_set():
+                seq, jpg = worker.wait_next_frame(last_seq, timeout=1.5)
+                if jpg is not None and seq != last_seq:
+                    last_seq = seq
+                    header = (
+                        f"--frame\r\nContent-Type: image/jpeg\r\nContent-Length: {len(jpg)}\r\n\r\n"
+                    ).encode("ascii")
+                    self.wfile.write(header + jpg + b"\r\n")
+                    self.wfile.flush()
                 else:
-                    last_sent_frame: bytes | None = None
-                    while True:
-                        frame = recognizer.mjpeg_frame()
-                        if frame and frame is not last_sent_frame:
-                            last_sent_frame = frame
-                            self.wfile.write(b"--frame\r\n")
-                            self.wfile.write(b"Content-Type: image/jpeg\r\n")
-                            self.wfile.write(f"Content-Length: {len(frame)}\r\n\r\n".encode("ascii"))
-                            self.wfile.write(frame)
-                            self.wfile.write(b"\r\n")
-                            self.wfile.flush()
-                        time.sleep(0.03)
-            except (ConnectionResetError, BrokenPipeError, OSError):
-                pass
-        else:
-            self.send_error(404, "Not Found")
+                    if _is_client_disconnected(self.connection):
+                        break
+                    if not worker._connected and worker._error and "HTTP Error 4" in worker._error:
+                        break
+        except (ConnectionResetError, BrokenPipeError, OSError):
+            pass
+        except Exception as err:
+            LOGGER.warning("Lỗi stream_proxy (%s): %s", worker.stream_url, err)
+        finally:
+            worker.remove_subscriber()
 
     def do_POST(self):
         global recognizer, api_client, current_camera_id
@@ -651,6 +748,7 @@ class DetectorRequestHandler(BaseHTTPRequestHandler):
         if path == "/detect":
             try:
                 ingest = True
+                fast = False
                 camera_id = current_camera_id
                 stream_url = ""
                 frame = None
@@ -660,6 +758,7 @@ class DetectorRequestHandler(BaseHTTPRequestHandler):
                     payload = json.loads(body.decode("utf-8"))
                     img_data = payload.get("image", "")
                     ingest = payload.get("ingest", True)
+                    fast = bool(payload.get("fast", False))
                     camera_id = payload.get("camera_id", current_camera_id) or current_camera_id
                     stream_url = str(payload.get("stream_url", "")).strip()
 
@@ -677,6 +776,35 @@ class DetectorRequestHandler(BaseHTTPRequestHandler):
 
                 # Dự phòng 1: Lấy frame mới nhất đã cache từ StreamHub (không chặn luồng MJPEG, không tốn TCP connect)
                 worker = stream_hub.get_worker_for(camera_id=camera_id, stream_url=stream_url)
+                if fast and worker is not None and frame is None:
+                    if worker._frame_seq == 0:
+                        worker.wait_next_frame(0, timeout=0.4)
+                    cur_seq = worker._frame_seq
+                    if cur_seq > 0:
+                        with _auto_scan_seq_lock:
+                            if _last_auto_scan_seq.get(camera_id) == cur_seq:
+                                self.send_response(200)
+                                self._send_cors_headers()
+                                self.send_header("Content-Type", "application/json; charset=utf-8")
+                                self.end_headers()
+                                self.wfile.write(
+                                    json.dumps(
+                                        {
+                                            "success": True,
+                                            "skipped": True,
+                                            "camera_id": camera_id,
+                                            "has_frame": True,
+                                            "fps": worker.snapshot_status()["fps"],
+                                            "ai_ready": rec is not None,
+                                            "error": _recognizer_error if rec is None else None,
+                                            "plates": [],
+                                        },
+                                        ensure_ascii=False,
+                                    ).encode("utf-8")
+                                )
+                                return
+                            _last_auto_scan_seq[camera_id] = cur_seq
+
                 if frame is None and worker is not None:
                     frame = worker.get_latest_bgr()
 
@@ -684,13 +812,16 @@ class DetectorRequestHandler(BaseHTTPRequestHandler):
                 if frame is None and rec is not None and not stream_url:
                     frame = rec.get_latest_raw_frame()
 
-                # Dự phòng 3: Lấy trực tiếp 1 frame từ ESP32-CAM (/capture hoặc stream_url)
-                if frame is None and stream_url:
+                # Dự phòng 3: Chỉ gọi /capture (port 80) khi chưa có StreamWorker quản lý stream
+                if frame is None and stream_url and worker is None:
                     frame = fetch_single_esp32_frame(stream_url)
 
                 results = []
                 if rec and frame is not None:
-                    raw_results = rec.detect_plates(frame)
+                    try:
+                        raw_results = rec.detect_plates(frame, fast=fast)
+                    except TypeError:
+                        raw_results = rec.detect_plates(frame)
                     for item in raw_results:
                         results.append({
                             "plate": item["plate"],
@@ -767,6 +898,8 @@ class DetectorRequestHandler(BaseHTTPRequestHandler):
 
                 with stream_lock:
                     new_stream = stream_hub.set_camera_stream(camera_id, raw_stream, pin=bool(raw_stream))
+                    with _auto_scan_seq_lock:
+                        _last_auto_scan_seq.pop(camera_id, None)
                     if recognizer:
                         recognizer.stop()
                         recognizer._stream_url = new_stream
@@ -791,6 +924,29 @@ class DetectorRequestHandler(BaseHTTPRequestHandler):
                 self._send_cors_headers()
                 self.end_headers()
                 self.wfile.write(json.dumps({"error": str(e)}).encode("utf-8"))
+
+        elif path == "/camera_control":
+            try:
+                payload = json.loads(body.decode("utf-8")) if body else {}
+                camera_id = payload.get("camera_id", current_camera_id) or current_camera_id
+                stream_url = str(payload.get("stream_url", "")).strip()
+                result = control_esp32_camera(stream_url, payload, camera_id=camera_id)
+                self.send_response(200)
+                self._send_cors_headers()
+                self.send_header("Content-Type", "application/json; charset=utf-8")
+                self.end_headers()
+                self.wfile.write(
+                    json.dumps(
+                        {"success": bool(result.get("ok")), **result},
+                        ensure_ascii=False,
+                    ).encode("utf-8")
+                )
+            except Exception as e:
+                LOGGER.exception("Lỗi /camera_control: %s", e)
+                self.send_response(500)
+                self._send_cors_headers()
+                self.end_headers()
+                self.wfile.write(json.dumps({"success": False, "error": str(e)}).encode("utf-8"))
         else:
             self.send_error(404, "Not Found")
 

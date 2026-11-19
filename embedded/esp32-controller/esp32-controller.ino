@@ -46,6 +46,14 @@
  *     - GND      ---> GND chung
  *     - 3.3V     ---> Chân 3V3 trên ESP32 (TUYỆT ĐỐI KHÔNG CẤP 5V CHO RC522!)
  *
+ * [F] CÒI BÁO HIỆU (ACTIVE BUZZER 3.3V-5V - 1 chiếc dùng chung):
+ *     - VCC / (+) / I/O ---> GPIO 4
+ *     - GND / (-)       ---> GND chung
+ *     * Quy ước âm thanh:
+ *       + Bíp 1 cái ngắn (80ms)   : Mặc định ngay khi có quẹt thẻ RFID
+ *       + Bíp 2 cái nhanh (2x70ms): Quẹt thẻ đúng / hợp lệ (vào/ra/gán thẻ OK)
+ *       + Bíp 1 cái dài (600ms)   : Quẹt thẻ sai / từ chối / lỗi
+ *
  * 2. THƯ VIỆN CẦN CÀI TRONG ARDUINO IDE (Sketch -> Include Library -> Manage Libraries):
  *     - "PubSubClient" by Nick O'Leary
  *     - "MFRC522" by GithubCommunity
@@ -63,11 +71,11 @@
 #include <ESP32Servo.h>
 
 // ===================== 1. CẤU HÌNH WIFI & MQTT SERVER =====================
-const char* WIFI_SSID     = "ITF Da Nang";      // <-- Đổi tên WiFi (2.4GHz)
-const char* WIFI_PASSWORD = "itfdanang"; // <-- Đổi mật khẩu WiFi
+const char* WIFI_SSID     = "ඞ";      // <-- Đổi tên WiFi (2.4GHz)
+const char* WIFI_PASSWORD = "Laminarflow"; // <-- Đổi mật khẩu WiFi
 
 // Địa chỉ IP LAN của máy tính đang chạy lệnh ./start.sh (xem trên màn hình Terminal hoặc trang Thiết bị)
-const char* MQTT_SERVER   = "172.31.98.29";       // <-- IP LAN hiện tại của máy bạn (đổi nếu đổi mạng WiFi)
+const char* MQTT_SERVER   = "10.161.228.183";       // <-- IP LAN hiện tại của máy bạn (đổi nếu đổi mạng WiFi)
 const uint16_t MQTT_PORT  = 1883;
 const char* DEVICE_ID     = "ESP32-CTRL-01";
 const char* FIRMWARE_VER  = "2.1.0-MQTT";
@@ -117,6 +125,10 @@ const char* FIRMWARE_VER  = "2.1.0-MQTT";
 #define RFID_MISO_PIN       19    // MISO
 #define RFID_RST_PIN        27    // RST
 
+// Còi báo hiệu (Active Buzzer - 1 chiếc dùng chung)
+#define BUZZER_PIN          4     // Nối chân tín hiệu (+) / I/O của Buzzer vào GPIO 4
+#define BUZZER_ACTIVE_HIGH  1     // 1: Kích mức HIGH để kêu (phổ biến); 0: Module còi kích mức LOW
+
 // ===================== 3. KHỞI TẠO ĐỐI TƯỢNG PHẦN CỨNG =====================
 WiFiClient espClient;
 PubSubClient mqtt(espClient);
@@ -165,6 +177,12 @@ unsigned long lastSlotSampleMs = 0;
 
 String lastCardUid = "";
 unsigned long lastCardTimeMs = 0;
+
+uint8_t buzzerTransitionsRemaining = 0;
+bool buzzerStateOn = false;
+unsigned long buzzerLastTransitionMs = 0;
+unsigned long buzzerOnDurationMs = 80;
+unsigned long buzzerOffDurationMs = 60;
 
 unsigned long lastHeartbeatMs = 0;
 unsigned long lastMqttRetryMs = 0;
@@ -241,6 +259,60 @@ void setExitBarrier(bool open, unsigned long autoCloseMs = 6000) {
     exitCloseDeadline = 0;
   }
   Serial.printf("[BARRIER RA - GPIO14]  -> %s\n", open ? "MỞ (90 độ)" : "ĐÓNG (0 độ)");
+}
+
+// ===================== 6B. ĐIỀU KHIỂN CÒI BÁO HIỆU BUZZER (NON-BLOCKING) =====================
+void setBuzzerOutput(bool on) {
+  if (BUZZER_PIN < 0) return;
+  digitalWrite(BUZZER_PIN, BUZZER_ACTIVE_HIGH ? (on ? HIGH : LOW) : (on ? LOW : HIGH));
+}
+
+void startBuzzerPattern(uint8_t count, unsigned long onMs, unsigned long offMs = 60) {
+  if (BUZZER_PIN < 0) return;
+  if (count < 1) count = 1;
+  if (count > 10) count = 10;
+  if (onMs < 30) onMs = 30;
+  if (onMs > 2500) onMs = 2500;
+  if (offMs < 30) offMs = 30;
+  if (offMs > 1000) offMs = 1000;
+
+  // Cho phép ghi đè ngay lập tức nếu vừa phát tiếng bíp chạm thẻ mà Server trả kết quả về
+  buzzerOnDurationMs = onMs;
+  buzzerOffDurationMs = offMs;
+  buzzerStateOn = true;
+  buzzerTransitionsRemaining = (count * 2) - 1;
+  buzzerLastTransitionMs = millis();
+  setBuzzerOutput(true);
+}
+
+// Mặc định khi có quẹt thẻ: bíp 1 cái ngắn
+void beepCardTap() {
+  Serial.println("[BUZZER - GPIO4] -> 1 bíp ngắn (Mặc định quẹt thẻ)");
+  startBuzzerPattern(1, 80, 60);
+}
+
+// Khi quẹt thẻ ĐÚNG / hợp lệ: bíp 2 cái nhanh
+void beepSuccess() {
+  Serial.println("[BUZZER - GPIO4] -> 2 bíp nhanh (Quẹt đúng / Hợp lệ)");
+  startBuzzerPattern(2, 70, 60);
+}
+
+// Khi quẹt thẻ SAI / từ chối: bíp 1 cái dài
+void beepError() {
+  Serial.println("[BUZZER - GPIO4] -> 1 bíp dài (Quẹt sai / Từ chối)");
+  startBuzzerPattern(1, 600, 100);
+}
+
+void pollBuzzer() {
+  if (buzzerTransitionsRemaining == 0) return;
+  unsigned long now = millis();
+  unsigned long phaseMs = buzzerStateOn ? buzzerOnDurationMs : buzzerOffDurationMs;
+  if (now - buzzerLastTransitionMs >= phaseMs) {
+    buzzerLastTransitionMs = now;
+    buzzerTransitionsRemaining--;
+    buzzerStateOn = !buzzerStateOn;
+    setBuzzerOutput(buzzerStateOn);
+  }
 }
 
 // ===================== 7. GIAO TIẾP MQTT VỚI SERVER =====================
@@ -383,6 +455,23 @@ void onMqttMessage(char* topic, byte* payload, unsigned int length) {
     updateLcdScreen((uint8_t)lcdNum, l1, l2, l3, l4);
     publishAck(commandId, "LCD updated");
   }
+  else if (topicStr == "parking/cmd/buzzer") {
+    String pattern = jsonGetString(msg, "pattern", "");
+    pattern.toLowerCase();
+    if (pattern == "success" || pattern == "ok") {
+      beepSuccess();
+    } else if (pattern == "error" || pattern == "fail") {
+      beepError();
+    } else if (pattern == "tap" || pattern == "default") {
+      beepCardTap();
+    } else {
+      long count = jsonGetInt(msg, "count", 2);
+      long durationMs = jsonGetInt(msg, "durationMs", 80);
+      long gapMs = jsonGetInt(msg, "gapMs", 60);
+      startBuzzerPattern((uint8_t)count, (unsigned long)durationMs, (unsigned long)gapMs);
+    }
+    publishAck(commandId, "Buzzer triggered");
+  }
   else if (topicStr == "parking/cmd/status") {
     publishStatus();
     publishAck(commandId, "Status synced");
@@ -433,6 +522,9 @@ void pollRfidReader() {
   }
   lastCardUid = uid;
   lastCardTimeMs = now;
+
+  // Bíp 1 cái ngắn mặc định ngay khi phát hiện có quẹt thẻ RFID
+  beepCardTap();
 
   publishRfidEvent(uid, "AUTO");
 }
@@ -576,6 +668,7 @@ void pollSerialCommands() {
     Serial.println("  STATUS               : Xem trạng thái WiFi, MQTT, I2C, 4 Slot Flying Fish, Barrier");
     Serial.println("  SLOT_TEST            : Đọc giá trị RAW và tỷ lệ lọc của 4 cảm biến Flying Fish");
     Serial.println("  SCAN:RFID-SEED-CAR-001: Giả lập quẹt thẻ RFID gửi lên Server");
+    Serial.println("  BUZZER:TAP / OK / ERR: Test còi (1 bíp ngắn / 2 bíp nhanh / 1 bíp dài)");
     Serial.println("  OPEN_IN / CLOSE_IN   : Mở / Đóng Servo Cổng Vào (GPIO13)");
     Serial.println("  OPEN_OUT / CLOSE_OUT : Mở / Đóng Servo Cổng Ra (GPIO14)");
     Serial.println("  LCD_TEST             : Kiểm tra hiển thị 2 màn hình LCD 0x27 & 0x26");
@@ -611,7 +704,17 @@ void pollSerialCommands() {
     String uid = cmd.substring(5);
     uid.trim();
     uid.toUpperCase();
+    beepCardTap();
     publishRfidEvent(uid, "AUTO");
+  }
+  else if (cmd.equalsIgnoreCase("BUZZER:TAP") || cmd.equalsIgnoreCase("BUZZER_TEST")) {
+    beepCardTap();
+  }
+  else if (cmd.equalsIgnoreCase("BUZZER:OK")) {
+    beepSuccess();
+  }
+  else if (cmd.equalsIgnoreCase("BUZZER:ERR")) {
+    beepError();
   }
   else if (cmd.equalsIgnoreCase("OPEN_IN")) {
     setEntryBarrier(true, 8000);
@@ -648,7 +751,7 @@ void ensureConnections() {
       lastMqttRetryMs = now;
       Serial.printf("[MQTT] Đang kết nối tới Broker %s:%d ...\n", MQTT_SERVER, MQTT_PORT);
       if (mqtt.connect(DEVICE_ID)) {
-        Serial.println("[MQTT] -> ĐÃ KẾT NỐI THÀNH CÔNG TỚI SERVER!");
+        Serial.println("[MQTT] -> ĐÃ KẾT NỐI THÀNH CÔNG TỚI SERVER! (Subscribed: parking/cmd/{barrier,lcd,status,buzzer})");
         mqtt.subscribe("parking/cmd/#");
         publishStatus();
       } else {
@@ -685,7 +788,11 @@ void setup() {
   if (ENABLE_IR_ENTRY_TRIG && IR_ENTRY_TRIG_PIN >= 0) pinMode(IR_ENTRY_TRIG_PIN, INPUT_PULLUP);
   if (ENABLE_IR_EXIT_TRIG && IR_EXIT_TRIG_PIN >= 0) pinMode(IR_EXIT_TRIG_PIN, INPUT_PULLUP);
 
-  // 3. Khởi tạo 2 động cơ Servo Barrier (GPIO13 & GPIO14)
+  // 3. Khởi tạo Còi báo hiệu Active Buzzer (GPIO 4) & 2 động cơ Servo Barrier (GPIO13 & GPIO14)
+  if (BUZZER_PIN >= 0) {
+    pinMode(BUZZER_PIN, OUTPUT);
+    setBuzzerOutput(false);
+  }
   ESP32PWM::allocateTimer(0);
   ESP32PWM::allocateTimer(1);
   servoEntry.setPeriodHertz(50);
@@ -731,12 +838,16 @@ void setup() {
   mqtt.setCallback(onMqttMessage);
 
   Serial.println("[HỆ THỐNG] Gõ 'HELP' vào Serial Monitor (115200 baud) để xem các lệnh test nhanh!");
+  if (BUZZER_PIN >= 0) {
+    beepCardTap();
+  }
 }
 
 void loop() {
   ensureConnections();
   mqtt.loop();
 
+  pollBuzzer();
   pollRfidReader();
   pollSlotFlyingFishSensors();
   pollIrSensors();

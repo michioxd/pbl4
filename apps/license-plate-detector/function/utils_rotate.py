@@ -288,41 +288,53 @@ def ensure_min_width(img, min_width: int = 240):
     )
 
 
+def iter_plate_variants(crop, fast: bool = False):
+    """
+    Sinh lười (lazy generator) các biến thể nắn chỉnh (phối cảnh, xoay tự động, đa góc, trượt nghiêng)
+    từ ảnh crop biển số để dừng sớm ngay khi OCR đọc thành công.
+    """
+    if crop is None or crop.size == 0:
+        return
+
+    base = ensure_min_width(crop, min_width=240)
+    clahe = changeContrast(base)
+
+    if fast:
+        yield ("clahe", clahe)
+        yield ("orig", base)
+        yield ("deskew_clahe", deskew(base, 1, 1))
+        yield ("sharp_clahe", unsharp_mask(clahe, 1.1))
+        for angle in (-20, 20, -35, 35):
+            yield (f"rot_{angle}", rotate_image(clahe, angle, expand=True))
+        return
+
+    rectified = rectify_perspective(base)
+    if rectified is not None and rectified.size > 0:
+        rectified = ensure_min_width(rectified, min_width=240)
+        yield ("rectified_clahe", changeContrast(rectified))
+        yield ("rectified", rectified)
+
+    # Deskew tự động (kết hợp tăng tương phản và bản gốc)
+    yield ("deskew_clahe", deskew(base, 1, 1))
+    yield ("deskew_raw", deskew(base, 0, 0))
+
+    # Bản gốc tăng tương phản & làm nét
+    yield ("clahe", clahe)
+    yield ("sharp_clahe", unsharp_mask(clahe, 1.1))
+    yield ("orig", base)
+
+    # Quét đa góc xoay cho các biển nghiêng nặng mà Hough không bắt được
+    for angle in (-12, 12, -22, 22, -34, 34, -46, 46):
+        yield (f"rot_{angle}", rotate_image(clahe, angle, expand=True))
+
+    # Biến đổi trượt nghiêng cho biển bị chụp xiên góc từ bên hông
+    for kx, ky in ((-0.22, 0.0), (0.22, 0.0), (0.0, -0.18), (0.0, 0.18)):
+        yield (f"shear_{kx}_{ky}", shear_image(clahe, kx=kx, ky=ky))
+
+
 def generate_plate_variants(crop, fast: bool = False) -> list[tuple[str, np.ndarray]]:
     """
     Sinh các biến thể nắn chỉnh (phối cảnh, xoay tự động, đa góc, trượt nghiêng)
     từ ảnh crop biển số để đọc được ở mọi góc nghiêng / méo.
     """
-    if crop is None or crop.size == 0:
-        return []
-
-    base = ensure_min_width(crop, min_width=240)
-    clahe = changeContrast(base)
-    variants: list[tuple[str, np.ndarray]] = []
-
-    rectified = rectify_perspective(base)
-    if rectified is not None and rectified.size > 0:
-        rectified = ensure_min_width(rectified, min_width=240)
-        variants.append(("rectified_clahe", changeContrast(rectified)))
-        variants.append(("rectified", rectified))
-
-    # Deskew tự động (kết hợp tăng tương phản và bản gốc)
-    variants.append(("deskew_clahe", deskew(base, 1, 1)))
-    variants.append(("deskew_raw", deskew(base, 0, 0)))
-
-    # Bản gốc tăng tương phản & làm nét
-    variants.append(("clahe", clahe))
-    variants.append(("sharp_clahe", unsharp_mask(clahe, 1.1)))
-    variants.append(("orig", base))
-
-    # Quét đa góc xoay cho các biển nghiêng nặng mà Hough không bắt được
-    angles = (-20, 20, -32, 32, -45, 45) if fast else (-12, 12, -22, 22, -34, 34, -46, 46, -56, 56)
-    for angle in angles:
-        variants.append((f"rot_{angle}", rotate_image(clahe, angle, expand=True)))
-
-    # Biến đổi trượt nghiêng cho biển bị chụp xiên góc từ bên hông
-    shears = ((-0.20, 0.0), (0.20, 0.0)) if fast else ((-0.22, 0.0), (0.22, 0.0), (0.0, -0.18), (0.0, 0.18), (-0.32, 0.0), (0.32, 0.0))
-    for kx, ky in shears:
-        variants.append((f"shear_{kx}_{ky}", shear_image(clahe, kx=kx, ky=ky)))
-
-    return variants
+    return list(iter_plate_variants(crop, fast=fast))

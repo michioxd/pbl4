@@ -140,6 +140,7 @@ export interface LiveHardwareState {
     irExitSafety: boolean;
     lastRfidUid: string | null;
     lastRfidAt: string | null;
+    rfidEnrollUntil: string | null;
     lastActionMessage: string | null;
     entryScreenMessage: string;
     exitScreenMessage: string;
@@ -167,6 +168,7 @@ class HardwareController {
         irExitSafety: false,
         lastRfidUid: null,
         lastRfidAt: null,
+        rfidEnrollUntil: null,
         lastActionMessage: "Hệ thống sẵn sàng",
         entryScreenMessage: "Lối vào, còn trống 4 slot",
         exitScreenMessage: "Lối ra",
@@ -184,6 +186,7 @@ class HardwareController {
     private pendingExit: PendingGateDetection | null = null;
     private entryResetTimer: ReturnType<typeof setTimeout> | null = null;
     private exitResetTimer: ReturnType<typeof setTimeout> | null = null;
+    private enrollTimer: ReturnType<typeof setTimeout> | null = null;
     private lastTelemetrySavedAt = 0;
     private initialized = false;
 
@@ -495,6 +498,41 @@ class HardwareController {
             line3: cleanLines[2],
             line4: cleanLines[3],
         });
+    }
+
+    public sendBuzzerCommand(params: {
+        pattern?: "tap" | "success" | "error";
+        count?: number;
+        durationMs?: number;
+        gapMs?: number;
+        commandId?: string;
+    }): { sent: boolean; commandId: string } {
+        const commandId = params.commandId ?? crypto.randomUUID();
+        const preset =
+            params.pattern === "success"
+                ? { count: 2, durationMs: 70, gapMs: 60 }
+                : params.pattern === "error"
+                  ? { count: 1, durationMs: 600, gapMs: 100 }
+                  : params.pattern === "tap"
+                    ? { count: 1, durationMs: 80, gapMs: 60 }
+                    : null;
+
+        const count = Math.max(1, Math.min(10, Number(params.count ?? preset?.count ?? 1)));
+        const durationMs = Math.max(30, Math.min(2500, Number(params.durationMs ?? preset?.durationMs ?? 80)));
+        const gapMs = Math.max(30, Math.min(1000, Number(params.gapMs ?? preset?.gapMs ?? 60)));
+
+        const delivered = mqttBroker.publish("parking/cmd/buzzer", {
+            commandId,
+            ...(params.pattern ? { pattern: params.pattern } : {}),
+            count,
+            durationMs,
+            gapMs,
+        });
+        return { sent: delivered > 0, commandId };
+    }
+
+    public sendRfidFeedbackBeep(pattern: "tap" | "success" | "error") {
+        return this.sendBuzzerCommand({ pattern });
     }
 
     public async sendBarrierCommand(
@@ -957,15 +995,83 @@ class HardwareController {
      *      + Thông báo: "Chi phí: ..., chúc thượng lộ bình an"
      *      + => log
      */
+    public recordRfidRead(uid: string): { uid: string; capturedByEnroll: boolean } {
+        const clean = uid.trim().toUpperCase();
+        this.state.lastRfidUid = clean;
+        this.state.lastRfidAt = new Date().toISOString();
+
+        if (this.state.rfidEnrollUntil && Date.parse(this.state.rfidEnrollUntil) > Date.now()) {
+            this.state.rfidEnrollUntil = null;
+            if (this.enrollTimer) {
+                clearTimeout(this.enrollTimer);
+                this.enrollTimer = null;
+            }
+            this.state.lastActionMessage = `[Đăng ký thẻ] Đã nhận mã thẻ RFID: ${clean}`;
+            this.sendLcdMessage(1, ["DA NHAN MA THE:", clean, "THANH CONG!", ""]);
+            this.scheduleEntryIdleReset(4000);
+            publishDeviceRealtimeUpdate({ deviceId: DEFAULT_DEVICE_ID, status: "ONLINE", reason: "event" });
+            return { uid: clean, capturedByEnroll: true };
+        }
+
+        publishDeviceRealtimeUpdate({ deviceId: DEFAULT_DEVICE_ID, status: "ONLINE", reason: "event" });
+        return { uid: clean, capturedByEnroll: false };
+    }
+
+    public startRfidEnrollment(durationMs = 30000) {
+        if (this.enrollTimer) {
+            clearTimeout(this.enrollTimer);
+            this.enrollTimer = null;
+        }
+        this.state.rfidEnrollUntil = new Date(Date.now() + durationMs).toISOString();
+        this.sendLcdMessage(1, ["CHE DO DANG KY THE", "VUI LONG QUET THE", "TREN DAU DOC RC522", ""]);
+        this.enrollTimer = setTimeout(() => {
+            this.enrollTimer = null;
+            if (this.state.rfidEnrollUntil) {
+                this.state.rfidEnrollUntil = null;
+                void this.refreshEntryIdleDisplay();
+                publishDeviceRealtimeUpdate({ deviceId: DEFAULT_DEVICE_ID, status: "ONLINE", reason: "state" });
+            }
+        }, durationMs);
+        publishDeviceRealtimeUpdate({ deviceId: DEFAULT_DEVICE_ID, status: "ONLINE", reason: "state" });
+        return {
+            enrollUntil: this.state.rfidEnrollUntil,
+            lastRfidUid: this.state.lastRfidUid,
+            lastRfidAt: this.state.lastRfidAt,
+        };
+    }
+
+    public cancelRfidEnrollment() {
+        if (this.enrollTimer) {
+            clearTimeout(this.enrollTimer);
+            this.enrollTimer = null;
+        }
+        this.state.rfidEnrollUntil = null;
+        void this.refreshEntryIdleDisplay();
+        publishDeviceRealtimeUpdate({ deviceId: DEFAULT_DEVICE_ID, status: "ONLINE", reason: "state" });
+        return { ok: true };
+    }
+
     public async processRfidTap(params: {
         uid: string;
         gateHint?: "AUTO" | "ENTRY" | "EXIT";
         plateOverride?: string;
         source?: string;
     }) {
-        const uid = params.uid.trim().toUpperCase();
-        this.state.lastRfidUid = uid;
-        this.state.lastRfidAt = new Date().toISOString();
+        if (params.source !== "ESP32_MQTT") {
+            this.sendRfidFeedbackBeep("tap");
+        }
+        const recorded = this.recordRfidRead(params.uid);
+        const uid = recorded.uid;
+        if (recorded.capturedByEnroll) {
+            this.sendRfidFeedbackBeep("success");
+            return {
+                ok: true,
+                direction: "ENTRY" as const,
+                uid,
+                licensePlate: "",
+                message: `Đã quét mã thẻ RFID: ${uid}`,
+            };
+        }
 
         // 1. Tra cứu thẻ RFID trong bảng rfid_tags (xe đã đăng ký)
         const [registeredTag] = await db
@@ -1044,6 +1150,7 @@ class HardwareController {
                 "VAO CAMERA CONG VAO",
                 "",
             ]);
+            this.sendRfidFeedbackBeep("error");
             publishRfidProcess({
                 gateId: ENTRY_GATE_ID,
                 direction: "ENTRY",
@@ -1112,6 +1219,7 @@ class HardwareController {
                 "XIN VUI LONG",
                 "NHAN THE KHAC",
             ]);
+            this.sendRfidFeedbackBeep("error");
             this.scheduleEntryIdleReset(10000);
 
             await db.insert(deviceEvents).values({
@@ -1208,6 +1316,7 @@ class HardwareController {
                 `XE BS: ${rawPlate}`,
                 "VUI LONG QUAY LAI",
             ]);
+            this.sendRfidFeedbackBeep("error");
             this.scheduleEntryIdleReset(8000);
             await db.insert(deviceEvents).values({
                 deviceId: DEFAULT_DEVICE_ID,
@@ -1339,6 +1448,7 @@ class HardwareController {
             "QUET THE THANH CONG",
             "MO CONG CHO VAO...",
         ]);
+        this.sendRfidFeedbackBeep("success");
         await this.sendBarrierCommand("ENTRY", "OPEN", 6000);
 
         publishRfidProcess({
@@ -1397,6 +1507,7 @@ class HardwareController {
                 "KHONG CO TRONG BAI",
                 "",
             ]);
+            this.sendRfidFeedbackBeep("error");
             this.scheduleExitIdleReset(8000);
             await db.insert(deviceEvents).values({
                 deviceId: DEFAULT_DEVICE_ID,
@@ -1440,6 +1551,7 @@ class HardwareController {
                 `CAMERA: ${detectedPlate}`,
                 "KHONG MO CONG!",
             ]);
+            this.sendRfidFeedbackBeep("error");
             this.scheduleExitIdleReset(10000);
 
             await db.insert(deviceEvents).values({
@@ -1593,6 +1705,7 @@ class HardwareController {
                     `CAN: ${feeTextAscii}`,
                     "VUI LONG NAP VI",
                 ]);
+                this.sendRfidFeedbackBeep("error");
                 this.scheduleExitIdleReset(12000);
                 publishRfidProcess({
                     gateId: EXIT_GATE_ID,
@@ -1631,6 +1744,7 @@ class HardwareController {
                 "CHUC THUONG LO",
                 "BINH AN!",
             ]);
+            this.sendRfidFeedbackBeep("success");
             await this.sendBarrierCommand("EXIT", "OPEN", 6000);
             const counts = await this.getParkingCounts();
             if (!this.pendingEntry) await this.refreshEntryIdleDisplay();
@@ -1734,6 +1848,7 @@ class HardwareController {
             "CHUC THUONG LO",
             "BINH AN!",
         ]);
+        this.sendRfidFeedbackBeep("success");
         await this.sendBarrierCommand("EXIT", "OPEN", 6000);
 
         const counts = await this.getParkingCounts();

@@ -51,7 +51,7 @@
 #define EXIT_OBSTACLE_PIN -1
 #endif
 #ifndef BUZZER_PIN
-#define BUZZER_PIN -1
+#define BUZZER_PIN 4
 #endif
 // All configured inputs are active LOW (MH-Sensor-Series Flying Fish LOW = vehicle/obstacle detected).
 // Slots are {stable ID, GPIO}; pins 32, 33, 34, 35 map to A01, A02, B01, B02.

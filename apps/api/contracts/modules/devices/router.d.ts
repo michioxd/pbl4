@@ -20,17 +20,6 @@ export declare const devicesRouter: import("@trpc/server").TRPCBuiltRouter<{
         input: void;
         output: AsyncIterable<DeviceRealtimeUpdate, void, any>;
         meta: object;
-        errorShape: {
-            message: string;
-            data: {
-                stack: undefined;
-                zodError: z.typeToFlattenedError<any, string> | null;
-                code: import("@trpc/server").TRPC_ERROR_CODE_KEY;
-                httpStatus: number;
-                path?: string;
-            };
-            code: import("@trpc/server").TRPC_ERROR_CODE_NUMBER;
-        };
     }>;
     list: import("@trpc/server").TRPCQueryProcedure<{
         input: {
@@ -88,6 +77,7 @@ export declare const devicesRouter: import("@trpc/server").TRPCBuiltRouter<{
                 irExitSafety: boolean;
                 lastRfidUid: string | null;
                 lastRfidAt: string | null;
+                rfidEnrollUntil: string | null;
                 lastActionMessage: string | null;
                 entryScreenMessage: string;
                 exitScreenMessage: string;
@@ -97,17 +87,6 @@ export declare const devicesRouter: import("@trpc/server").TRPCBuiltRouter<{
             };
         };
         meta: object;
-        errorShape: {
-            message: string;
-            data: {
-                stack: undefined;
-                zodError: z.typeToFlattenedError<any, string> | null;
-                code: import("@trpc/server").TRPC_ERROR_CODE_KEY;
-                httpStatus: number;
-                path?: string;
-            };
-            code: import("@trpc/server").TRPC_ERROR_CODE_NUMBER;
-        };
     }>;
     liveState: import("@trpc/server").TRPCQueryProcedure<{
         input: void;
@@ -144,6 +123,7 @@ export declare const devicesRouter: import("@trpc/server").TRPCBuiltRouter<{
             irExitSafety: boolean;
             lastRfidUid: string | null;
             lastRfidAt: string | null;
+            rfidEnrollUntil: string | null;
             lastActionMessage: string | null;
             entryScreenMessage: string;
             exitScreenMessage: string;
@@ -152,17 +132,6 @@ export declare const devicesRouter: import("@trpc/server").TRPCBuiltRouter<{
             slotSensors: import("../../integrations/devices/hardware-controller.ts").SlotSensorState[];
         };
         meta: object;
-        errorShape: {
-            message: string;
-            data: {
-                stack: undefined;
-                zodError: z.typeToFlattenedError<any, string> | null;
-                code: import("@trpc/server").TRPC_ERROR_CODE_KEY;
-                httpStatus: number;
-                path?: string;
-            };
-            code: import("@trpc/server").TRPC_ERROR_CODE_NUMBER;
-        };
     }>;
     updateSlotSensor: import("@trpc/server").TRPCMutationProcedure<{
         input: {
@@ -173,17 +142,6 @@ export declare const devicesRouter: import("@trpc/server").TRPCBuiltRouter<{
         };
         output: import("../../integrations/devices/hardware-controller.ts").SlotSensorState | undefined;
         meta: object;
-        errorShape: {
-            message: string;
-            data: {
-                stack: undefined;
-                zodError: z.typeToFlattenedError<any, string> | null;
-                code: import("@trpc/server").TRPC_ERROR_CODE_KEY;
-                httpStatus: number;
-                path?: string;
-            };
-            code: import("@trpc/server").TRPC_ERROR_CODE_NUMBER;
-        };
     }>;
     history: import("@trpc/server").TRPCQueryProcedure<{
         input: {
@@ -240,6 +198,7 @@ export declare const devicesRouter: import("@trpc/server").TRPCBuiltRouter<{
                 irExitSafety: boolean;
                 lastRfidUid: string | null;
                 lastRfidAt: string | null;
+                rfidEnrollUntil: string | null;
                 lastActionMessage: string | null;
                 entryScreenMessage: string;
                 exitScreenMessage: string;
@@ -249,17 +208,6 @@ export declare const devicesRouter: import("@trpc/server").TRPCBuiltRouter<{
             };
         };
         meta: object;
-        errorShape: {
-            message: string;
-            data: {
-                stack: undefined;
-                zodError: z.typeToFlattenedError<any, string> | null;
-                code: import("@trpc/server").TRPC_ERROR_CODE_KEY;
-                httpStatus: number;
-                path?: string;
-            };
-            code: import("@trpc/server").TRPC_ERROR_CODE_NUMBER;
-        };
     }>;
     command: import("@trpc/server").TRPCMutationProcedure<{
         input: {
@@ -274,16 +222,5 @@ export declare const devicesRouter: import("@trpc/server").TRPCBuiltRouter<{
             mode: string;
         };
         meta: object;
-        errorShape: {
-            message: string;
-            data: {
-                stack: undefined;
-                zodError: z.typeToFlattenedError<any, string> | null;
-                code: import("@trpc/server").TRPC_ERROR_CODE_KEY;
-                httpStatus: number;
-                path?: string;
-            };
-            code: import("@trpc/server").TRPC_ERROR_CODE_NUMBER;
-        };
     }>;
 }>>;

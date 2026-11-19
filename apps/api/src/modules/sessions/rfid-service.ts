@@ -92,6 +92,10 @@ async function openBarrier(
         .catch(() => {});
 }
 
+function notifyBuzzer(pattern: "tap" | "success" | "error"): void {
+    hardwareController.sendRfidFeedbackBeep(pattern);
+}
+
 export interface HandleRfidScanInput {
     uid: string;
     direction?: "ENTRY" | "EXIT";
@@ -200,6 +204,7 @@ async function exitCustomerVehicle({
             .where(eq(parkingSessions.id, session.id));
         const message = `Khách đăng ký ${rawPlate}: số dư ví không đủ ${formattedFee}. Thu tại quầy (trang Phiên đỗ xe) hoặc chờ khách nạp ví, rồi quẹt lại thẻ.`;
         await sendLcdMessage(dbClient, input.deviceId, gateId, "SO DU KHONG DU", formattedFee);
+        notifyBuzzer("error");
         publishRfidProcess({
             ...report,
             accepted: false,
@@ -239,6 +244,7 @@ async function exitCustomerVehicle({
         reason: `Chi phí: ${formattedFee} (Đã trừ ví), chúc thượng lộ bình an`,
     });
     await sendLcdMessage(dbClient, input.deviceId, gateId, "DA TRU VI:", formattedFee);
+    notifyBuzzer("success");
     await hardwareController.refreshIdleDisplays().catch(() => {});
     const message = `Chi phí: ${feeVnd.toLocaleString("vi-VN")} đ (Đã trừ ví), chúc thượng lộ bình an`;
     publishRfidProcess({ ...report, accepted: true, message, occurredAt: new Date().toISOString() });
@@ -265,6 +271,19 @@ async function processRfidScan(input: HandleRfidScanInput): Promise<HandleRfidSc
     const dbClient = input.dbClient ?? db;
     const cleanUid = input.uid.trim();
     const upperUid = cleanUid.toUpperCase();
+
+    const recorded = hardwareController.recordRfidRead(upperUid);
+    if (recorded.capturedByEnroll) {
+        notifyBuzzer("success");
+        return {
+            sessionId: "",
+            direction: "ENTRY",
+            member: false,
+            plate: "",
+            feeVnd: null,
+            message: `Đã quét mã thẻ RFID: ${upperUid}`,
+        };
+    }
 
     // 1. Tra cứu thẻ RFID trong bảng rfid_tags
     const [tag] = await dbClient
@@ -331,6 +350,7 @@ async function processRfidScan(input: HandleRfidScanInput): Promise<HandleRfidSc
     } catch (err) {
         const errorMsg = (err as Error).message ?? "Không nhận diện được biển số trước camera";
         await sendLcdMessage(dbClient, input.deviceId, gateId, "BIEN SO KHONG", "HOP LE");
+        notifyBuzzer("error");
         publishRfidProcess({
             gateId,
             direction,
@@ -351,6 +371,7 @@ async function processRfidScan(input: HandleRfidScanInput): Promise<HandleRfidSc
 
     if (!validVietnamesePlate(normalizedPlate)) {
         await sendLcdMessage(dbClient, input.deviceId, gateId, "BIEN SO KHONG", "HOP LE");
+        notifyBuzzer("error");
         publishRfidProcess({
             gateId,
             direction,
@@ -430,6 +451,7 @@ async function processRfidScan(input: HandleRfidScanInput): Promise<HandleRfidSc
         if (alreadyParked || wrongCardForRegisteredPlate || memberCardUsedByVisitor) {
             const rejectMsg = "Xin vui lòng nhận thẻ khác";
             await sendLcdMessage(dbClient, input.deviceId, gateId, "XIN VUI LONG", "NHAN THE KHAC");
+            notifyBuzzer("error");
             await dbClient.insert(auditLogs).values({
                 actorId: input.userId ?? null,
                 actorUsername: input.userId ? "operator" : "system-rfid",
@@ -469,6 +491,7 @@ async function processRfidScan(input: HandleRfidScanInput): Promise<HandleRfidSc
 
         if (!availableSpace) {
             await sendLcdMessage(dbClient, input.deviceId, gateId, "BAI DO DA DAY", "VUI LONG QUAY LAI");
+            notifyBuzzer("error");
             publishRfidProcess({
                 gateId,
                 direction: "ENTRY",
@@ -556,6 +579,7 @@ async function processRfidScan(input: HandleRfidScanInput): Promise<HandleRfidSc
 
         const successMessage = "Quẹt thẻ thành công";
         await sendLcdMessage(dbClient, input.deviceId, gateId, "QUET THE", "THANH CONG");
+        notifyBuzzer("success");
         await openBarrier(dbClient, input.deviceId, gateId, "ENTRY", sessionResult!.id);
 
         publishRfidProcess({
@@ -584,6 +608,7 @@ async function processRfidScan(input: HandleRfidScanInput): Promise<HandleRfidSc
         // EXIT WORKFLOW (Áp dụng cho cả Đã đăng ký & Chưa đăng ký)
         if (cardRegisteredVehicle && normalizedPlate !== cardRegisteredVehicle.normalizedPlate) {
             await sendLcdMessage(dbClient, input.deviceId, gateId, "BIEN SO KHONG", "KHOP VOI THE");
+            notifyBuzzer("error");
             publishRfidProcess({
                 gateId,
                 direction: "EXIT",
@@ -634,6 +659,7 @@ async function processRfidScan(input: HandleRfidScanInput): Promise<HandleRfidSc
 
         if (!activeSession) {
             await sendLcdMessage(dbClient, input.deviceId, gateId, "KHONG TIM THAY", "XE TRONG BAI");
+            notifyBuzzer("error");
             publishRfidProcess({
                 gateId,
                 direction: "EXIT",
@@ -663,6 +689,7 @@ async function processRfidScan(input: HandleRfidScanInput): Promise<HandleRfidSc
 
         if (!exactMatch && !partialMatch) {
             await sendLcdMessage(dbClient, input.deviceId, gateId, "BIEN SO KHONG", "KHOP LUC VAO");
+            notifyBuzzer("error");
             publishRfidProcess({
                 gateId,
                 direction: "EXIT",
@@ -767,6 +794,7 @@ async function processRfidScan(input: HandleRfidScanInput): Promise<HandleRfidSc
             `PHI: ${feeVnd.toLocaleString("en-US")}`,
             "THUONG LO BINH AN",
         );
+        notifyBuzzer("success");
         await openBarrier(dbClient, input.deviceId, gateId, "EXIT", activeSession.id);
         await hardwareController.refreshIdleDisplays().catch(() => {});
 

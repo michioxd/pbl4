@@ -1,3 +1,4 @@
+#ifdef PLATFORMIO
 /*
  * ============================================================================
  * HỆ THỐNG BÃI ĐỖ XE THÔNG MINH AI (PBL4-MIX)
@@ -534,9 +535,9 @@ void handleCommand(const char *text)
   else if (!strcmp(type, "buzzer.beep"))
   {
     unsigned count, duration;
-    if (BUZZER_PIN < 0 || beepRemaining || !numberOption(payload, "count", 1, 10, count) || !numberOption(payload, "durationMs", 100, 2000, duration))
+    if (BUZZER_PIN < 0 || !numberOption(payload, "count", 1, 10, count) || !numberOption(payload, "durationMs", 30, 2500, duration))
     {
-      reject("Buzzer unavailable, busy, or invalid payload");
+      reject("Buzzer unavailable or invalid payload");
       return;
     }
     strlcpy(r.status, "ACCEPTED", sizeof(r.status));
@@ -546,6 +547,8 @@ void handleCommand(const char *text)
       cJSON_Delete(json);
       return;
     }
+    if (beepCommand >= 0)
+      finish(beepCommand, "COMPLETED", "Buzzer preempted by newer command");
     beepRemaining = count * 2 - 1;
     beepCommand = index;
     beepDuration = duration;
@@ -681,6 +684,15 @@ void pollInputs()
     {
       lastCard = uid;
       lastCardAt = millis();
+      if (BUZZER_PIN >= 0 && beepRemaining == 0)
+      {
+        beepDuration = 80;
+        beepRemaining = 1;
+        beepCommand = -1;
+        beepSince = millis();
+        beepOn = true;
+        digitalWrite(BUZZER_PIN, HIGH);
+      }
       cJSON *payload = cJSON_CreateObject();
       cJSON_AddStringToObject(payload, "uid", uid.c_str());
       // A shared reader alone cannot determine direction; let the backend resolve it.
@@ -894,8 +906,11 @@ void loop()
     digitalWrite(BUZZER_PIN, beepOn ? HIGH : LOW);
     if (!beepRemaining)
     {
-      finish(beepCommand, "COMPLETED", "Buzzer finished");
-      beepCommand = -1;
+      if (beepCommand >= 0)
+      {
+        finish(beepCommand, "COMPLETED", "Buzzer finished");
+        beepCommand = -1;
+      }
     }
   }
   if (connection && (xEventGroupGetBits(connection) & CONNECTED) && (stateDirty || uint32_t(millis() - lastStateAt) >= 10000))
@@ -905,3 +920,5 @@ void loop()
   }
   delay(2);
 }
+#endif
+
