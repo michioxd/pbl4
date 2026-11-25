@@ -1,4 +1,4 @@
-export declare const roleEnum: import("drizzle-orm/pg-core").PgEnum<["ADMIN", "OPERATOR", "VIEWER"]>;
+export declare const roleEnum: import("drizzle-orm/pg-core").PgEnum<["ADMIN", "OPERATOR", "VIEWER", "CUSTOMER"]>;
 export declare const users: import("drizzle-orm/pg-core").PgTableWithColumns<{
     name: "users";
     schema: undefined;
@@ -94,19 +94,38 @@ export declare const users: import("drizzle-orm/pg-core").PgTableWithColumns<{
         }, {}, {
             length: 128;
         }>;
+        phone: import("drizzle-orm/pg-core").PgColumn<{
+            name: "phone";
+            tableName: "users";
+            dataType: "string";
+            columnType: "PgVarchar";
+            data: string;
+            driverParam: string;
+            notNull: false;
+            hasDefault: false;
+            isPrimaryKey: false;
+            isAutoincrement: false;
+            hasRuntimeDefault: false;
+            enumValues: [string, ...string[]];
+            baseColumn: never;
+            identity: undefined;
+            generated: undefined;
+        }, {}, {
+            length: 20;
+        }>;
         role: import("drizzle-orm/pg-core").PgColumn<{
             name: "role";
             tableName: "users";
             dataType: "string";
             columnType: "PgEnumColumn";
-            data: "ADMIN" | "OPERATOR" | "VIEWER";
+            data: "ADMIN" | "OPERATOR" | "VIEWER" | "CUSTOMER";
             driverParam: string;
             notNull: true;
             hasDefault: true;
             isPrimaryKey: false;
             isAutoincrement: false;
             hasRuntimeDefault: false;
-            enumValues: ["ADMIN", "OPERATOR", "VIEWER"];
+            enumValues: ["ADMIN", "OPERATOR", "VIEWER", "CUSTOMER"];
             baseColumn: never;
             identity: undefined;
             generated: undefined;
@@ -118,6 +137,23 @@ export declare const users: import("drizzle-orm/pg-core").PgTableWithColumns<{
             columnType: "PgBoolean";
             data: boolean;
             driverParam: boolean;
+            notNull: true;
+            hasDefault: true;
+            isPrimaryKey: false;
+            isAutoincrement: false;
+            hasRuntimeDefault: false;
+            enumValues: undefined;
+            baseColumn: never;
+            identity: undefined;
+            generated: undefined;
+        }, {}, {}>;
+        balanceVnd: import("drizzle-orm/pg-core").PgColumn<{
+            name: "balance_vnd";
+            tableName: "users";
+            dataType: "number";
+            columnType: "PgInteger";
+            data: number;
+            driverParam: string | number;
             notNull: true;
             hasDefault: true;
             isPrimaryKey: false;

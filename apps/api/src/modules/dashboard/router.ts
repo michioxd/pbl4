@@ -1,10 +1,10 @@
 import { z } from "zod";
-import { router, protectedProcedure } from "../../trpc/trpc.ts";
+import { router, staffProcedure } from "../../trpc/trpc.ts";
 import { parkingLots, parkingSpaces, parkingSessions, payments, gates, devices } from "../../db/schema/index.ts";
 import { count, sum, eq, gte, and, sql } from "drizzle-orm";
 
 export const dashboardRouter = router({
-    summary: protectedProcedure.query(async ({ ctx }) => {
+    summary: staffProcedure.query(async ({ ctx }) => {
         const today = new Date();
         const day = new Intl.DateTimeFormat("en-CA", {
             timeZone: "Asia/Ho_Chi_Minh",

@@ -5,6 +5,7 @@ import { db } from "./client.ts";
 
 const ADMIN_ID = "00000000-0000-0000-0000-000000000001";
 const OPERATOR_ID = "00000000-0000-0000-0000-000000000002";
+const CUSTOMER_ID = "00000000-0000-0000-0000-000000000003";
 const LOT_ID = "10000000-0000-0000-0000-000000000001";
 const ZONE_A_ID = "20000000-0000-0000-0000-000000000001";
 const ZONE_B_ID = "20000000-0000-0000-0000-000000000002";
@@ -32,8 +33,12 @@ const at = (dayOffset: number, hour: number, minute = 0) => {
 
 const adminPassword = Bun.env.SEED_ADMIN_PASSWORD;
 const operatorPassword = Bun.env.SEED_OPERATOR_PASSWORD;
+const customerPassword = Bun.env.SEED_CUSTOMER_PASSWORD;
 if (!adminPassword || !operatorPassword || adminPassword.length < 12 || operatorPassword.length < 12) {
     throw new Error("SEED_ADMIN_PASSWORD and SEED_OPERATOR_PASSWORD must contain at least 12 characters");
+}
+if (customerPassword !== undefined && customerPassword.length < 12) {
+    throw new Error("SEED_CUSTOMER_PASSWORD must contain at least 12 characters");
 }
 
 const spaces = [
@@ -110,6 +115,19 @@ await db.transaction(async (tx) => {
       ('70000000-0000-0000-0000-000000000001','51G-12345','51G12345','CAR','Nguyễn Văn An','0901234567','ACTIVE'),
       ('70000000-0000-0000-0000-000000000002','59P-67890','59P67890','MOTORBIKE','Trần Thị Bình','0912345678','ACTIVE'),
       ('70000000-0000-0000-0000-000000000003','30E-11111','30E11111','CAR','Lê Hoàng Cường','0923456789','ACTIVE') ON CONFLICT DO NOTHING`);
+    if (customerPassword) {
+        const created = await tx.execute(sql`
+    INSERT INTO users (id,username,password_hash,full_name,email,phone,role,balance_vnd) VALUES
+      (${CUSTOMER_ID},'customer',${await bcrypt.hash(customerPassword, 12)},'Khách hàng mẫu','customer@parking.local','0934567890','CUSTOMER',200000) ON CONFLICT DO NOTHING RETURNING id`);
+        // Only with the insert that set the balance, so a rerun cannot desync the ledger.
+        if (created.length)
+            await tx.execute(sql`INSERT INTO wallet_transactions (user_id,type,amount_vnd,balance_after_vnd,provider_ref,idempotency_key) VALUES
+      (${CUSTOMER_ID},'TOPUP',200000,200000,'SEED-TOPUP','seed-initial-topup')`);
+        await tx.execute(sql`INSERT INTO vehicles (id,license_plate,normalized_plate,vehicle_type,owner_name,owner_phone,owner_email,owner_user_id,status) VALUES
+      ('70000000-0000-0000-0000-000000000099','43A-99999','43A99999','CAR','Khách hàng mẫu','0934567890','customer@parking.local',${CUSTOMER_ID},'ACTIVE') ON CONFLICT DO NOTHING`);
+    } else {
+        console.warn("SEED_CUSTOMER_PASSWORD is not set; skipping the sample customer.");
+    }
     await tx.execute(sql`INSERT INTO rfid_tags (id,vehicle_id,tag_code) VALUES
       ('a1000000-0000-0000-0000-000000000001','70000000-0000-0000-0000-000000000001','RFID-SEED-CAR-001'),
       ('a1000000-0000-0000-0000-000000000002','70000000-0000-0000-0000-000000000002','RFID-SEED-BIKE-001') ON CONFLICT DO NOTHING`);

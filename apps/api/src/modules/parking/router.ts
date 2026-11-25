@@ -1,6 +1,6 @@
 import { z } from "zod";
 import { eq, sql } from "drizzle-orm";
-import { router, protectedProcedure, adminProcedure } from "../../trpc/trpc.ts";
+import { router, staffProcedure, adminProcedure } from "../../trpc/trpc.ts";
 import { parkingLots, parkingZones, parkingSpaces, pricingRules } from "../../db/schema/index.ts";
 import { TRPCError } from "@trpc/server";
 
@@ -9,7 +9,7 @@ import { addSpace, removeSpace } from "./spaces.ts";
 import { saveZone, removeZone } from "./zones.ts";
 
 export const parkingRouter = router({
-    get: protectedProcedure.query(async ({ ctx }) => {
+    get: staffProcedure.query(async ({ ctx }) => {
         const [site] = await ctx.db.select().from(parkingLots).limit(1);
         if (!site)
             throw new TRPCError({
@@ -64,7 +64,7 @@ export const parkingRouter = router({
     saveZone: adminProcedure.input(z.object({ id: z.string().uuid().optional(), name: z.string().trim().min(1).max(64), floor: z.number().int().min(-20).max(200) })).mutation(({ ctx, input }) => saveZone(ctx, input)),
     removeZone: adminProcedure.input(z.object({ id: z.string().uuid() })).mutation(({ ctx, input }) => removeZone(ctx, input.id)),
 
-    pricingRules: protectedProcedure.query(async ({ ctx }) => {
+    pricingRules: staffProcedure.query(async ({ ctx }) => {
         const [site] = await ctx.db.select({ id: parkingLots.id }).from(parkingLots).limit(1);
         return site ? ctx.db.select().from(pricingRules).where(eq(pricingRules.lotId, site.id)) : [];
     }),

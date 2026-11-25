@@ -19,10 +19,10 @@ export declare const cameraStatusSchema: z.ZodObject<{
     status: z.ZodEnum<["online", "offline", "unknown"]>;
     lastSeenAt: z.ZodOptional<z.ZodString>;
 }, "strip", z.ZodTypeAny, {
-    status: "online" | "unknown" | "offline";
+    status: "unknown" | "online" | "offline";
     lastSeenAt?: string | undefined;
 }, {
-    status: "online" | "unknown" | "offline";
+    status: "unknown" | "online" | "offline";
     lastSeenAt?: string | undefined;
 }>;
 export type CameraStreamAccess = z.infer<typeof cameraStreamAccessSchema>;

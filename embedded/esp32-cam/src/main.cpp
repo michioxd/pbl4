@@ -17,7 +17,7 @@ static_assert(sizeof(DEFAULT_AP_PASSWORD) >= 9 && sizeof(DEFAULT_AP_PASSWORD) <=
 #define WEBUI_USERNAME "admin"
 #define WEBUI_PASSWORD "admin"
 
-struct Network
+struct WiFiConfig
 {
     char ap[33], apPass[64], sta[33], staPass[64], webUser[33], webPass[64];
 };
@@ -28,7 +28,7 @@ struct Resolution
 };
 static const Resolution sizes[] = {
     {"QQVGA (160x120)", FRAMESIZE_QQVGA}, {"QVGA (320x240)", FRAMESIZE_QVGA}, {"CIF (400x296)", FRAMESIZE_CIF}, {"VGA (640x480)", FRAMESIZE_VGA}, {"SVGA (800x600)", FRAMESIZE_SVGA}, {"XGA (1024x768)", FRAMESIZE_XGA}, {"SXGA (1280x1024)", FRAMESIZE_SXGA}, {"UXGA (1600x1200)", FRAMESIZE_UXGA}};
-static Network network{};
+static WiFiConfig network{};
 static Preferences prefs;
 static Preferences imagePrefs;
 static WebServer web(80);
@@ -100,7 +100,7 @@ static void statusLedTask(void *)
             brightness = on ? 255 : 0;
         }
         else brightness = steady ? 255 : idleLedBrightness(millis());
-        ledcWrite(READY_LED_CHANNEL, 255 - brightness);
+        ledcWriteChannel(READY_LED_CHANNEL, 255 - brightness);
     }
 }
 
@@ -192,7 +192,7 @@ static void setFlash(bool enabled, int brightness)
 {
     flash = enabled;
     flashBrightness = brightness;
-    ledcWrite(FLASH_CHANNEL, flash ? flashBrightness : 0);
+    ledcWriteChannel(FLASH_CHANNEL, flash ? flashBrightness : 0);
 }
 
 static String json(const char *text)
@@ -429,7 +429,7 @@ static void configureNetwork()
         web.send(409, "text/plain", "Network change pending");
         return;
     }
-    Network next = network;
+    WiFiConfig next = network;
     String ap = web.arg("ap_ssid"), apPass = web.arg("ap_password"), sta = web.arg("sta_ssid"), staPass = web.arg("sta_password");
     String webUser = web.arg("web_username"), webPass = web.arg("web_password");
     if (ap.isEmpty() || !validText(ap, 32) || !validText(sta, 32) || !validText(apPass, 63) ||
@@ -593,13 +593,11 @@ void setup()
 {
     digitalWrite(READY_LED_PIN, HIGH);
     pinMode(READY_LED_PIN, OUTPUT);
-    ledcSetup(READY_LED_CHANNEL, 5000, 8);
-    ledcWrite(READY_LED_CHANNEL, 255);
-    ledcAttachPin(READY_LED_PIN, READY_LED_CHANNEL);
+    ledcAttachChannel(READY_LED_PIN, 5000, 8, READY_LED_CHANNEL);
+    ledcWriteChannel(READY_LED_CHANNEL, 255);
     xTaskCreate(statusLedTask, "status-led", 2048, nullptr, 1, &ledTask);
     Serial.begin(115200);
-    ledcSetup(FLASH_CHANNEL, 5000, 8);
-    ledcAttachPin(FLASH_PIN, FLASH_CHANNEL);
+    ledcAttachChannel(FLASH_PIN, 5000, 8, FLASH_CHANNEL);
     setFlash(false, flashBrightness);
     cameraLock = xSemaphoreCreateMutex();
     psram = psramFound();

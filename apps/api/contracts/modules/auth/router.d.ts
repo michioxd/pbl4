@@ -15,6 +15,24 @@ export declare const authRouter: import("@trpc/server").TRPCBuiltRouter<{
     };
     transformer: false;
 }, import("@trpc/server").TRPCDecorateCreateRouterOptions<{
+    register: import("@trpc/server").TRPCMutationProcedure<{
+        input: {
+            username: string;
+            fullName: string;
+            email: string;
+            phone: string;
+            password: string;
+        };
+        output: {
+            user: {
+                id: string;
+                username: string;
+                fullName: string;
+                role: "ADMIN" | "OPERATOR" | "VIEWER" | "CUSTOMER";
+            };
+        };
+        meta: object;
+    }>;
     login: import("@trpc/server").TRPCMutationProcedure<{
         input: {
             username: string;
@@ -25,7 +43,7 @@ export declare const authRouter: import("@trpc/server").TRPCBuiltRouter<{
                 id: string;
                 username: string;
                 fullName: string;
-                role: "ADMIN" | "OPERATOR" | "VIEWER";
+                role: "ADMIN" | "OPERATOR" | "VIEWER" | "CUSTOMER";
             };
         };
         meta: object;
@@ -43,7 +61,8 @@ export declare const authRouter: import("@trpc/server").TRPCBuiltRouter<{
             id: string;
             username: string;
             fullName: string;
-            role: "ADMIN" | "OPERATOR" | "VIEWER";
+            role: "ADMIN" | "OPERATOR" | "VIEWER" | "CUSTOMER";
+            balanceVnd: number | null;
         };
         meta: object;
     }>;
