@@ -5,13 +5,13 @@
 #include "config.local.h"
 #endif
 #ifndef WIFI_SSID
-#define WIFI_SSID "ITF Da Nang"
+#define WIFI_SSID "NORMIENEKO"
 #endif
 #ifndef WIFI_PASSWORD
-#define WIFI_PASSWORD "itfdanang"
+#define WIFI_PASSWORD "876543211"
 #endif
 #ifndef MQTT_URL
-#define MQTT_URL "mqtt://172.31.99.98:1883"
+#define MQTT_URL "mqtt://192.168.137.1:18883"
 #endif
 #ifndef MQTT_USERNAME
 #define MQTT_USERNAME "mqttuser"
@@ -52,6 +52,13 @@
 #endif
 #ifndef BUZZER_PIN
 #define BUZZER_PIN -1
+#endif
+// Arduino Uno EXIT bridge, UART2 at 9600 8N1. POST needs both RX and TX wired.
+#ifndef EXIT_UART_RX_PIN
+#define EXIT_UART_RX_PIN 16
+#endif
+#ifndef EXIT_UART_TX_PIN
+#define EXIT_UART_TX_PIN 17
 #endif
 // All configured inputs are active LOW and require external pull-ups.
 // Slots are {stable ID, GPIO}; gate trigger/safety inputs are NOT parking slots.

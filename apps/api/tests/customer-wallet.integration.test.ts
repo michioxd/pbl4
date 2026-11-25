@@ -23,7 +23,7 @@ async function scenario(balanceVnd = 0) {
     const plate = newPlate();
     const vehicle = await customer.customer.addVehicle({ licensePlate: plate, vehicleType: "CAR" });
     const sessionIds: string[] = [];
-    const park = async (licensePlate = plate, vehicleId: string | null = vehicle.id) => {
+    const park = async (licensePlate = plate, vehicleId: string | null = vehicle.id, uid?: string) => {
         const [lot] = await db.select().from(schema.parkingLots).limit(1);
         const [session] = await db
             .insert(schema.parkingSessions)
@@ -34,6 +34,7 @@ async function scenario(balanceVnd = 0) {
                 entryGateId: entryGate!.id,
                 entryTime: new Date(Date.now() - 90 * 60_000), // 2 periods: 5.000 + 3.000 = 8.000 VND
                 pricingSnapshot: { baseFeeVnd: 5000, baseMinutes: 60, additionalFeeVnd: 3000, additionalMinutes: 60, maxDailyFeeVnd: null },
+                notes: uid ? `RFID:${uid}` : null,
             })
             .returning();
         sessionIds.push(session!.id);
@@ -48,7 +49,7 @@ async function scenario(balanceVnd = 0) {
         }
         await cleanup([account.id]);
     };
-    return { account, customer, staff, exitGate: exitGate!, entryGate: entryGate!, plate, vehicle, park, balance, dispose };
+    return { account, customer, staff, operatorId: adminRow!.id, exitGate: exitGate!, entryGate: entryGate!, plate, vehicle, park, balance, dispose };
 }
 
 const reason = "Kiểm tra tại cổng";
@@ -189,17 +190,24 @@ test.skipIf(!enabled)("RFID exit charges the wallet and holds the barrier when t
     const { db, schema, stamp } = harness!;
     const { handleRfidScan } = await import("../src/modules/sessions/rfid-service.ts");
     const t = await scenario(0);
+    const [controller] = await db.insert(schema.devices).values({ name: "RFID test", type: "ESP32", capabilities: ["barrier.open", "barrier.close"] }).returning({ id: schema.devices.id });
     const barrier = spyOn(deviceGateway, "requestCommand");
     const opened = () => barrier.mock.calls.filter(([command]) => command.capability === "barrier.open").length;
     try {
         // Tagged member vehicle owned by a customer: charged, not free.
         const uid = `AA${stamp}0A`;
         await db.insert(schema.rfidTags).values({ vehicleId: t.vehicle.id, tagCode: uid });
-        // Once the vehicle has its own tag, another card is refused (registered-vehicle rule kept from the gate workflow).
-        await expect(
-            handleRfidScan({ uid: `EE${stamp}0E`, direction: "ENTRY", gateId: t.entryGate.id, dbClient: db, detection: capture(t.plate, "entry") }),
-        ).rejects.toMatchObject({ code: "BAD_REQUEST" });
-        const session = await t.park();
+        const gateScan = (card: string, direction: "ENTRY" | "EXIT", plate = t.plate) => handleRfidScan({
+            uid: card, direction, gateId: (direction === "ENTRY" ? t.entryGate : t.exitGate).id,
+            dbClient: db, detection: capture(plate, direction === "ENTRY" ? "entry" : "exit"),
+        });
+        await db.update(schema.rfidTags).set({ isActive: false }).where(eq(schema.rfidTags.tagCode, uid));
+        await expect(gateScan(uid, "ENTRY")).rejects.toMatchObject({ code: "FORBIDDEN" });
+        await db.update(schema.rfidTags).set({ isActive: true }).where(eq(schema.rfidTags.tagCode, uid));
+        await expect(gateScan(uid, "ENTRY", newPlate())).rejects.toMatchObject({ code: "BAD_REQUEST" });
+        await expect(gateScan(uid, "EXIT", newPlate())).rejects.toMatchObject({ code: "BAD_REQUEST" });
+        const session = await t.park(t.plate, t.vehicle.id, uid);
+        await expect(gateScan(`EE${stamp}0E`, "EXIT")).rejects.toMatchObject({ code: "NOT_FOUND" });
         const scan = () => handleRfidScan({ uid, direction: "EXIT", gateId: t.exitGate.id, dbClient: db, detection: capture(t.plate) });
 
         expect((await scan()).awaitingPayment).toBe(true);
@@ -219,61 +227,66 @@ test.skipIf(!enabled)("RFID exit charges the wallet and holds the barrier when t
         await expect(scan()).rejects.toBeDefined();
         expect(await t.balance()).toBe(2_000);
 
-        // Held again, then paid at the counter: the rescan opens the barrier without touching the wallet.
-        const counter = await t.park();
-        expect((await scan()).awaitingPayment).toBe(true);
-        await t.staff.sessions.pay({ sessionId: counter.id, method: "CASH" });
-        await scan();
-        expect((await db.select().from(schema.parkingSessions).where(eq(schema.parkingSessions.id, counter.id)))[0]!.status).toBe("COMPLETED");
+        const counter = await t.park(t.plate, t.vehicle.id, uid);
+        const scanDetection = capture(t.plate);
+        const waiting = await handleRfidScan({ uid, direction: "EXIT", gateId: t.exitGate.id, dbClient: db, detection: scanDetection });
+        expect(waiting.awaitingPayment).toBe(true);
+        const confirm = (feeVnd: number, userId?: string) => handleRfidScan({
+            uid, direction: "EXIT", gateId: t.exitGate.id, dbClient: db, detection: scanDetection,
+            confirmation: { sessionId: counter.id, feeVnd, eventId: scanDetection.eventId }, userId,
+        });
+        await expect(confirm(waiting.feeVnd!)).rejects.toMatchObject({ code: "FORBIDDEN" });
+        await expect(confirm(waiting.feeVnd! + 1, t.operatorId)).rejects.toMatchObject({ code: "CONFLICT" });
+        expect(opened()).toBe(1);
+        await confirm(waiting.feeVnd!, t.operatorId);
+        const detail = await t.staff.sessions.get({ sessionId: counter.id });
+        expect(detail.status).toBe("COMPLETED");
+        expect(detail.payments).toMatchObject([{ method: "CASH", status: "PAID" }]);
         expect(await t.balance()).toBe(2_000);
         expect(opened()).toBe(2);
     } finally {
         barrier.mockRestore();
+        await db.delete(schema.devices).where(eq(schema.devices.id, controller!.id));
         await t.dispose();
     }
 });
 
-test.skipIf(!enabled)("RFID entry links a customer's plate, while visitors and legacy members stay unchanged", async () => {
+test.skipIf(!enabled)("unregistered cards are visitor passes; cash confirmation requires the entry card and plate", async () => {
     const { db, schema, stamp } = harness!;
-    const { handleRfidScan } = await import("../src/modules/sessions/rfid-service.ts");
+    const { handleGateDetection, handleGateRfid } = await import("../src/modules/sessions/gate-workflow.ts");
     const t = await scenario(20_000);
     const extra: string[] = [];
+    const [controller] = await db.insert(schema.devices).values({ name: "RFID test", type: "ESP32", capabilities: ["barrier.open", "barrier.close"] }).returning({ id: schema.devices.id });
     const spaceBefore = await db.select().from(schema.parkingSpaces);
     try {
-        // An unlinked card plus the customer's plate: session is linked and paid from the wallet on exit.
         const uid = `CB${stamp}0B`;
-        const entry = await handleRfidScan({ uid, direction: "ENTRY", gateId: t.entryGate.id, dbClient: db, detection: capture(t.plate, "entry") });
+        await expect(handleGateRfid({ uid, direction: "ENTRY", gateId: t.entryGate.id })).rejects.toMatchObject({ code: "PRECONDITION_FAILED" });
+        await handleGateDetection(capture(t.plate, "entry"));
+        const entry = await handleGateRfid({ uid, direction: "ENTRY", deviceId: controller!.id });
         extra.push(entry.sessionId);
         expect(entry.member).toBe(false);
-        const [linked] = await db.select().from(schema.parkingSessions).where(eq(schema.parkingSessions.id, entry.sessionId));
-        expect(linked!.vehicleId).toBe(t.vehicle.id);
-        expect((await t.customer.customer.mySessions({ activeOnly: true })).total).toBe(1);
-        // No direction from the shared reader: the open session routes the scan to EXIT.
-        const out = await handleRfidScan({ uid, gateId: t.exitGate.id, dbClient: db, detection: capture(t.plate) });
-        expect(out.direction).toBe("EXIT");
-        expect(await t.balance()).toBe(20_000 - (out.feeVnd ?? 0));
-
-        // A visitor plate: no vehicle, no charge, existing behaviour.
-        const visitorPlate = newPlate();
-        const visitorIn = await handleRfidScan({ uid: `CC${stamp}0C`, direction: "ENTRY", gateId: t.entryGate.id, dbClient: db, detection: capture(visitorPlate, "entry") });
-        extra.push(visitorIn.sessionId);
-        expect((await db.select().from(schema.parkingSessions).where(eq(schema.parkingSessions.id, visitorIn.sessionId)))[0]!.vehicleId).toBeNull();
-        const visitorOut = await handleRfidScan({ uid: `CC${stamp}0C`, direction: "EXIT", gateId: t.exitGate.id, dbClient: db, detection: capture(visitorPlate) });
-        expect((await db.select().from(schema.parkingSessions).where(eq(schema.parkingSessions.id, visitorOut.sessionId)))[0]!.status).toBe("COMPLETED");
-
-        // A tagged vehicle with no customer account remains free.
-        const legacyPlate = newPlate();
-        const normalized = legacyPlate.replace("-", "");
-        const [legacy] = await db.insert(schema.vehicles).values({ licensePlate: legacyPlate, normalizedPlate: normalized, vehicleType: "CAR" }).returning();
-        const legacyUid = `CD${stamp}0D`;
-        await db.insert(schema.rfidTags).values({ vehicleId: legacy!.id, tagCode: legacyUid });
-        const legacyIn = await handleRfidScan({ uid: legacyUid, direction: "ENTRY", gateId: t.entryGate.id, dbClient: db, detection: capture(legacyPlate, "entry") });
-        extra.push(legacyIn.sessionId);
-        const legacyOut = await handleRfidScan({ uid: legacyUid, direction: "EXIT", gateId: t.exitGate.id, dbClient: db, detection: capture(legacyPlate) });
-        expect(legacyOut.feeVnd).toBe(0);
-        await db.delete(schema.parkingSessions).where(eq(schema.parkingSessions.id, legacyIn.sessionId));
-        await db.delete(schema.vehicles).where(eq(schema.vehicles.id, legacy!.id));
+        const [visitor] = await db.select().from(schema.parkingSessions).where(eq(schema.parkingSessions.id, entry.sessionId));
+        expect(visitor!.vehicleId).toBeNull();
+        const out = (card = uid) => handleGateRfid({ uid: card, direction: "EXIT", deviceId: controller!.id });
+        await expect(out()).rejects.toMatchObject({ code: "PRECONDITION_FAILED" });
+        await handleGateDetection(capture(newPlate()));
+        await expect(out()).rejects.toMatchObject({ code: "BAD_REQUEST" });
+        await handleGateDetection(capture(t.plate));
+        await expect(out(`CC${stamp}0C`)).rejects.toMatchObject({ code: "NOT_FOUND" });
+        const quote = await out();
+        expect(quote.awaitingPayment).toBe(true);
+        expect((await t.staff.sessions.get({ sessionId: entry.sessionId })).payments).toEqual([]);
+        const confirmation = { gateId: t.exitGate.id, sessionId: entry.sessionId, feeVnd: quote.feeVnd! };
+        expect((await t.staff.gates.workflow({ gateId: t.exitGate.id, direction: "EXIT" })).payment).toMatchObject({ sessionId: entry.sessionId, feeVnd: quote.feeVnd });
+        await expect(t.customer.gates.confirmExitPayment(confirmation)).rejects.toMatchObject({ code: "FORBIDDEN" });
+        await t.staff.gates.confirmExitPayment(confirmation);
+        await expect(t.staff.gates.confirmExitPayment(confirmation)).rejects.toMatchObject({ code: "CONFLICT" });
+        const detail = await t.staff.sessions.get({ sessionId: entry.sessionId });
+        expect(detail.status).toBe("COMPLETED");
+        expect(detail.payments).toMatchObject([{ method: "CASH", status: "PAID" }]);
+        expect(await t.balance()).toBe(20_000);
     } finally {
+        await db.delete(schema.devices).where(eq(schema.devices.id, controller!.id));
         for (const id of extra) {
             await db.delete(schema.auditLogs).where(eq(schema.auditLogs.resourceId, id));
             await db.update(schema.walletTransactions).set({ sessionId: null }).where(eq(schema.walletTransactions.sessionId, id));

@@ -522,8 +522,8 @@ export declare const appRouter: import("@trpc/server").TRPCBuiltRouter<{
         rfidProcess: import("@trpc/server").TRPCMutationProcedure<{
             input: {
                 gateId: string;
-                direction: "ENTRY" | "EXIT";
                 uid: string;
+                direction: "ENTRY" | "EXIT";
             };
             output: import("../modules/sessions/rfid-service.ts").HandleRfidScanResult;
             meta: object;
@@ -640,21 +640,13 @@ export declare const appRouter: import("@trpc/server").TRPCBuiltRouter<{
         };
         transformer: false;
     }, import("@trpc/server").TRPCDecorateCreateRouterOptions<{
-        visitorRequest: import("@trpc/server").TRPCMutationProcedure<{
-            input: {
-                gateId: string;
-                direction: "ENTRY" | "EXIT";
-            };
-            output: import("../modules/sessions/rfid-service.ts").HandleRfidScanResult | undefined;
-            meta: object;
-        }>;
-        confirmVisitorPayment: import("@trpc/server").TRPCMutationProcedure<{
+        confirmExitPayment: import("@trpc/server").TRPCMutationProcedure<{
             input: {
                 gateId: string;
                 sessionId: string;
                 feeVnd: number;
             };
-            output: import("../modules/sessions/rfid-service.ts").HandleRfidScanResult | undefined;
+            output: import("../modules/sessions/rfid-service.ts").HandleRfidScanResult;
             meta: object;
         }>;
         workflow: import("@trpc/server").TRPCQueryProcedure<{
@@ -686,8 +678,8 @@ export declare const appRouter: import("@trpc/server").TRPCBuiltRouter<{
                     coordinateSpace: "normalized";
                 } | null;
                 capturedAt: string;
-                schemaVersion: 1;
                 eventId: string;
+                schemaVersion: 1;
                 snapshotUrl?: string | undefined;
             }, void, any>;
             meta: object;
@@ -798,8 +790,8 @@ export declare const appRouter: import("@trpc/server").TRPCBuiltRouter<{
                     coordinateSpace: "normalized";
                 } | null;
                 capturedAt: string;
-                schemaVersion: 1;
                 eventId: string;
+                schemaVersion: 1;
                 snapshotUrl?: string | undefined;
             };
             output: {
@@ -907,7 +899,7 @@ export declare const appRouter: import("@trpc/server").TRPCBuiltRouter<{
         command: import("@trpc/server").TRPCMutationProcedure<{
             input: {
                 deviceId: string;
-                command: "display.show_message" | "rfid.read" | "vehicle.presence" | "barrier.open" | "barrier.close" | "barrier.status" | "buzzer.beep" | "ping";
+                command: "rfid.read" | "vehicle.presence" | "barrier.open" | "barrier.close" | "barrier.status" | "display.show_message" | "buzzer.beep" | "ping";
                 payload?: Record<string, unknown> | undefined;
             };
             output: {

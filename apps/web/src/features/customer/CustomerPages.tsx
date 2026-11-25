@@ -47,8 +47,8 @@ export function CustomerOverviewPage() {
         <Page title="Tổng quan" description="Số dư ví và xe đang gửi trong bãi.">
             {awaiting.length > 0 && (
                 <Alert severity="warning">
-                    Có {awaiting.length} xe chờ thanh toán vì số dư ví không đủ. Hãy nạp thêm rồi quẹt thẻ lại ở cổng ra,
-                    hoặc thanh toán tại quầy.
+                    Có {awaiting.length} xe chờ thanh toán. Nếu số dư ví không đủ, vui lòng thanh toán tiền mặt với
+                    nhân viên trực cổng ra.
                 </Alert>
             )}
             <Box sx={{ display: "grid", gap: 2, gridTemplateColumns: { xs: "1fr", sm: "1fr 1fr" } }}>
@@ -160,7 +160,7 @@ export function CustomerVehiclesPage() {
     return (
         <Page
             title="Xe của tôi"
-            description="Xe đăng ký ở đây sẽ được trừ phí vào ví khi ra cổng."
+            description="Phí gửi xe được trừ vào ví khi ra cổng nếu số dư đủ."
             action={
                 <Button variant="contained" startIcon={<AddIcon />} onClick={() => openDialog()}>
                     Thêm xe
@@ -289,7 +289,7 @@ export function CustomerWalletPage() {
     return (
         <Page
             title="Ví"
-            description="Phí gửi xe của xe đã đăng ký được trừ thẳng vào ví khi ra cổng."
+            description="Nếu số dư không đủ để trừ phí gửi xe, vui lòng thanh toán tiền mặt tại cổng ra."
             action={
                 <Button
                     variant="contained"

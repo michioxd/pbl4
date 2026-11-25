@@ -36,8 +36,8 @@ export declare const detectorWireSchema: z.ZodEffects<z.ZodObject<{
     timestamp: z.ZodString;
 }, "strict", z.ZodTypeAny, {
     type: "license_plate_detected";
-    schemaVersion: 1;
     eventId: string;
+    schemaVersion: 1;
     camera: "entry" | "exit";
     plate: string;
     bbox: {
@@ -55,8 +55,8 @@ export declare const detectorWireSchema: z.ZodEffects<z.ZodObject<{
     crop?: string | undefined;
 }, {
     type: "license_plate_detected";
-    schemaVersion: 1;
     eventId: string;
+    schemaVersion: 1;
     camera: "entry" | "exit";
     plate: string;
     bbox: {
@@ -74,8 +74,8 @@ export declare const detectorWireSchema: z.ZodEffects<z.ZodObject<{
     crop?: string | undefined;
 }>, {
     type: "license_plate_detected";
-    schemaVersion: 1;
     eventId: string;
+    schemaVersion: 1;
     camera: "entry" | "exit";
     plate: string;
     bbox: {
@@ -93,8 +93,8 @@ export declare const detectorWireSchema: z.ZodEffects<z.ZodObject<{
     crop?: string | undefined;
 }, {
     type: "license_plate_detected";
-    schemaVersion: 1;
     eventId: string;
+    schemaVersion: 1;
     camera: "entry" | "exit";
     plate: string;
     bbox: {

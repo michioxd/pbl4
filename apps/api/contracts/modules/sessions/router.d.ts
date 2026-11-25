@@ -155,8 +155,8 @@ export declare const sessionsRouter: import("@trpc/server").TRPCBuiltRouter<{
     rfidProcess: import("@trpc/server").TRPCMutationProcedure<{
         input: {
             gateId: string;
-            direction: "ENTRY" | "EXIT";
             uid: string;
+            direction: "ENTRY" | "EXIT";
         };
         output: import("./rfid-service.ts").HandleRfidScanResult;
         meta: object;

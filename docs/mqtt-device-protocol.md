@@ -77,19 +77,20 @@ hardware configuration changes:
     { "id": "A-02", "sensorId": "gpio-14", "occupied": true }
   ],
   "barriers": ["ENTRY", "EXIT"],
-  "rfid": { "shared": true },
+  "rfid": { "readers": ["ENTRY", "EXIT"] },
   "display": { "type": "LCD1602" }
 }
 ```
 
 `slots[].id` is the stable parking-space identifier. `sensorId` identifies the
 physical input. The backend must not infer a slot from array position.
-`barriers` always contains zero, one, or both of `ENTRY` and `EXIT`. There is
-one shared RFID reader, so `rfid.shared` is always `true`.
+`barriers` lists the configured barriers. `rfid.readers` lists the directions
+served by the RFID readers. This controller declares both `ENTRY` and `EXIT`.
 
 `slots[].id` là mã chỗ đỗ ổn định; backend không được suy luận chỗ từ vị trí
-trong mảng. `sensorId` là mã cảm biến vật lý. `barriers` có thể có `ENTRY`,
-`EXIT`, hoặc cả hai. Chỉ có một RFID dùng chung nên `rfid.shared` luôn là `true`.
+trong mảng. `sensorId` là mã cảm biến vật lý. `barriers` liệt kê các barrier;
+`rfid.readers` liệt kê các hướng có đầu đọc. Controller này đăng ký cả
+`ENTRY` và `EXIT`.
 
 ## 4. State and slot management / State và quản lý sensor
 
@@ -123,7 +124,7 @@ All events include a unique `eventId`; the backend must deduplicate it.
 
 Mọi event có `eventId` duy nhất; backend phải chống xử lý trùng.
 
-RFID (one shared reader):
+RFID (one reader per direction / mỗi hướng có một đầu đọc):
 
 ```json
 {
@@ -135,11 +136,13 @@ RFID (one shared reader):
 }
 ```
 
-`direction` is determined by the active gate workflow (`ENTRY` or `EXIT`),
-not by the RFID reader. If unknown, omit it and let the backend resolve it.
+`direction` is required: the ESP32 sets `ENTRY` for its SPI reader and `EXIT`
+for the Arduino Uno UART bridge. Both report uppercase hexadecimal `uid`
+without separators, preserving leading zeroes.
 
-`direction` do workflow của barrier quyết định, không phải RFID reader. Nếu
-chưa biết hướng thì bỏ field để backend xử lý.
+Bắt buộc có `direction`: ESP32 gửi `ENTRY` cho đầu đọc SPI và `EXIT` cho
+đầu đọc qua UART của Arduino Uno. Cả hai gửi `uid` dạng hex in hoa, không
+có dấu phân cách và giữ các số `0` ở đầu.
 
 Sensor event:
 
@@ -164,6 +167,27 @@ Barrier status event:
   "payload": { "barrier": "ENTRY", "status": "OPEN" }
 }
 ```
+
+### Quy trình vào/ra bãi / Parking workflow
+
+Vehicle detection and a card scan are required for both members and visitors
+at both gates. At entry, an unregistered UID identifies a visitor. At exit,
+the detected plate and scanned UID must both match the active session. Debit
+the member's wallet if it can cover the fee. A visitor, or a member with an
+insufficient or missing wallet, must pay cash and wait for staff confirmation
+before the exit barrier is opened. There are no physical visitor buttons.
+
+Ở cả hai cổng, hệ thống cần nhận diện xe và quét thẻ cho mọi lượt của thành
+viên lẫn khách. Khi vào, UID chưa đăng ký được xử lý như khách. Khi ra, biển
+số nhận diện và UID quét phải cùng khớp phiên gửi xe đang mở. Nếu ví thành
+viên đủ tiền thì trừ phí trong ví. Khách và thành viên không có ví hoặc ví
+không đủ tiền phải trả tiền mặt và chờ nhân viên xác nhận trước khi mở barrier
+ra. Không dùng nút bấm vật lý cho khách.
+
+Nếu dùng một ESP32 cho cả hai làn, đăng ký thiết bị qua MQTT bằng UUID mặc
+định sinh từ MAC hoặc UUID chưa gán cổng (`devices.gate_id = NULL`). Không
+dùng UUID của thiết bị đã gán riêng cho một làn. Camera mỗi làn vẫn phải
+được gán cổng tương ứng.
 
 ## 6. Commands / Lệnh
 
@@ -233,9 +257,13 @@ the original result without repeating the physical action.
 
 ## 8. Controller firmware setup / Cấu hình firmware
 
-The PlatformIO project is `embedded/esp32-controller`. Build with
-`pio run --project-dir embedded\esp32-controller`, then upload with the same
-command plus `--target upload`. Serial output is 115200 baud.
+The PlatformIO project is `embedded/esp32-controller`. From the repo root:
+
+```sh
+pio run --project-dir embedded/esp32-controller
+pio run --project-dir embedded/esp32-controller --target upload
+pio device monitor --project-dir embedded/esp32-controller --baud 115200
+```
 
 Create the git-ignored `embedded/esp32-controller/include/config.local.h`
 using the options in `include/config.h`. For example:
@@ -267,6 +295,11 @@ connect republishes registration, state, online availability, and cached ACKs.
 SNTP must synchronize UTC before commands can execute or events can be emitted;
 `expiresAt` must be UTC ISO-8601 with seconds and optional three-digit milliseconds.
 
+Set `BARRIER_BENCH_TEST` to `0` in `config.local.h` before connecting real
+actuators. The existing default `1` is for an isolated bench servo only: it
+moves servos at boot and uses a timed sweep instead of the in-motion safety
+loop below. Never use this mode on an installed barrier.
+
 Configure `ENTRY_OPEN_LIMIT_PIN`, `ENTRY_CLOSED_LIMIT_PIN`,
 `EXIT_OPEN_LIMIT_PIN`, `EXIT_CLOSED_LIMIT_PIN`, `ENTRY_OBSTACLE_PIN`,
 `EXIT_OBSTACLE_PIN`, and `EMERGENCY_STOP_PIN` for the actual wiring.
@@ -279,15 +312,116 @@ PWM is off on boot and after completion/fault. Faults latch until reboot and
 must be inspected before restart. Movement times out after 5 seconds by default
 (`MOVEMENT_TIMEOUT_MS`). There is no automatic closing or Serial movement bypass.
 
+The servo signal pins are GPIO13 (ENTRY) and GPIO14 (EXIT). Power both servos
+from a separate supply sized for the hardware, with ground shared with the ESP32.
+
 Parking inputs are explicitly mapped with `PARKING_SLOTS` and debounced for
 200 ms; none are configured by default. Gate IR inputs are not parking slots.
-The existing two LCD2004 modules retain their I2C addresses (0x27/0x26) but
-expose a compatible 16-character, two-line display on both screens. Other rows
-are unused. Unsupported Unicode characters become one `?` per code point,
+The two LCDs use I²C addresses 0x27 (ENTRY) and 0x26 (EXIT), with shared SDA
+on GPIO21 and SCL on GPIO22. The firmware uses 16 characters and two rows on
+each display. For 5 V backpacks, use a bidirectional I²C level shifter; do
+not pull the ESP32-side bus up to 5 V. Unsupported Unicode becomes `?`,
 never partial UTF-8 bytes. Display duration defaults to 5000 ms (1–60000).
 `BUZZER_PIN` configures an active buzzer; without it, beep commands are rejected.
 Beep count is 1–10 and pulse duration is 1–2000 ms, defaulting to 1/100 ms.
-RFID direction is omitted because the shared reader cannot determine a gate.
+
+### RFID wiring / Đấu dây RFID
+
+| Signal | ENTRY RC522 → ESP32 | EXIT RC522 → Uno |
+|---|---|---|
+| SDA (SPI SS/CS) | GPIO5 | D10 |
+| SCK | GPIO18 | D13 |
+| MOSI | GPIO23 | D11 |
+| MISO | GPIO19 | D12 |
+| RST | GPIO4 | D9 |
+| VCC | 3.3 V | 3.3 V |
+| GND | Common ground | Common ground |
+
+Both RC522 modules use **3.3 V**, never 5 V. On a 5 V Uno, shift the D10
+(SS), D13 (SCK), D11 (MOSI), and D9 (RST) outputs down to 3.3 V. The RC522's
+MISO runs toward the Uno; use a 3.3 V-to-5 V buffer if the receiving hardware
+does not recognize a 3.3 V HIGH. Connect the Uno, ESP32 and both readers to a
+common ground.
+
+POST requires **both UART wires** and a shared ground:
+
+| From | To | Electrical note |
+|---|---|---|
+| Uno D1/TX | ESP32 GPIO16/UART2 RX | Shift 5 V down to 3.3 V |
+| ESP32 GPIO17/UART2 TX | Uno D0/RX | Use level-compatible signals; do not drive D0 from two transmitters |
+
+Disconnect external wiring from Uno D0/D1 when uploading or testing via USB
+Serial Monitor. On ESP32 boards that reserve GPIO16/17 for PSRAM, override
+`EXIT_UART_RX_PIN` and `EXIT_UART_TX_PIN` in `config.local.h` with free GPIOs
+(TX must support output). Do not reuse GPIO1/GPIO3 (USB console).
+
+Uno uses ASCII at **9600 baud, 8N1**. It starts with scanning enabled and
+prints `OK UNO READY`. A card scan produces `CARD UID=00AB12CD\r\n`. The ESP32
+ignores status/error lines and malformed card lines and suppresses consecutive
+reads of the same UID within two seconds independently for each reader.
+
+| Uno command (LF or CRLF) | Response |
+|---|---|
+| `PING` | `OK PONG` |
+| `STATUS` | `OK RC522 VERSION=0xNN SCAN=ON` or `… SCAN=OFF` (`NN` is two hex digits) |
+| `SCAN ON` / `SCAN OFF` | `OK SCAN ON` / `OK SCAN OFF` |
+| Unrecognized command | `ERR UNKNOWN_COMMAND` |
+| Line exceeding 32 bytes before LF (including any CR) | `ERR LINE_TOO_LONG` |
+
+The Uno firmware is a PlatformIO project in `embedded/arduino-uno-exit-gate`:
+
+```sh
+pio run -d embedded/arduino-uno-exit-gate
+pio run -d embedded/arduino-uno-exit-gate -t upload --upload-port COM3
+pio device monitor -d embedded/arduino-uno-exit-gate --port COM3 --baud 9600
+```
+
+Replace `COM3` with the Uno's port. For a bench check, open its USB serial
+monitor at 9600 baud with line endings enabled, send `PING` and `STATUS`, scan
+a card with scanning on, then confirm `SCAN OFF` suppresses further reads and
+`SCAN ON` restores them. Reconnect the bridge; with ESP32 MQTT online and UTC
+synchronized, subscribe to the actual device's event topic (replace the example
+host and UUID, and add the broker's authentication options if required):
+
+```sh
+mosquitto_sub -h 192.168.1.100 -p 1883 -q 1 -t pbl4/device/11111111-1111-4111-8111-111111111111/events
+```
+
+The ESP32 USB console (115200 baud) logs `[RFID] ENTRY UID=…` or
+`[RFID] EXIT UID=…` for each scan that passes the reader's duplicate filter,
+even when MQTT is offline or the clock has not synchronized.
+
+Scan the same card at each reader and verify two `rfid.read` events with the
+same `uid` and different `direction` values. The controller's parser assertions
+run at boot; there is no separate PlatformIO test suite.
+
+### Power-on self-check / Kiểm tra khi khởi động
+
+The controller prints per-component results on the USB console at 115200 baud.
+Each responding LCD shows `CHECKING HW` / `PLEASE WAIT...` during POST. An I²C
+ACK verifies the backpack responds, not that its characters are readable.
+POST sends `PING` and `STATUS` on UART2 and waits up to two seconds for both
+replies. `OK PONG` confirms the bridge; the separate `STATUS` response reports
+the Uno RC522 firmware version. The Uno also prints that version at boot on
+its 9600-baud console, without needing any command from the ESP32.
+
+For RC522 ENTRY, POST reads the version register directly over SPI; for EXIT
+it uses the version reported by the Uno. `0x88`, `0x90`, `0x91`, and `0x92`
+are recognized. `0x00`/`0xFF` report `FAIL` (check SPI and 3.3 V power). An
+unknown version or missing EXIT response reports `UNVERIFIED`. A readable
+version does not test the RF antenna or confirm that a card can be read.
+
+The onboard D2 LED (GPIO2) blinks at 10 Hz during startup/POST, 5 Hz without
+Wi-Fi, and about 3 Hz when Wi-Fi is connected but MQTT is not ready. It stays
+on while both links are ready and resumes blinking if either link drops.
+
+In field mode (`BARRIER_BENCH_TEST=0`), POST checks the safety inputs and
+reads each servo's endpoint switches without sending PWM. In bench mode,
+POST sends a close command as before; without a closed-limit switch it logs
+`UNVERIFIED`, not a confirmed movement. A servo check that fails latches that
+lane in `FAULT`. Other failures are logged; POST then continues to Wi-Fi startup.
+
+### Controller storage / Lưu trạng thái controller
 
 The command journal keeps 32 results in NVS across reconnects/reboots. Duplicate
 IDs replay their latest ACK without repeating an action. Pending commands

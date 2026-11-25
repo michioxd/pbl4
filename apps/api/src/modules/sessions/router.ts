@@ -12,32 +12,20 @@ import {
     payments,
     plateDetections,
     pricingRules,
-    rfidTags,
-    devices,
     vehicles,
 } from "../../db/schema/index.ts";
-import { captureAndRecognize } from "../../integrations/ai/provider.ts";
-import { deviceGateway } from "../../integrations/devices/gateway.ts";
 import { paymentProvider } from "../../integrations/payments/provider.ts";
 import type { DB } from "../../db/client.ts";
 import { calculateFeeVnd, type PricingSnapshot } from "./pricing.ts";
 import { assertValidTransition, sessionStatusSchema } from "./state-machine.ts";
 import { manualSessionProcedures } from "./manual-exit.ts";
-import { handleRfidScan } from "./rfid-service.ts";
+import { handleGateRfid } from "./gate-workflow.ts";
 import { chargeSessionFromWallet } from "../customer/wallet.ts";
 
 const vehicleTypeSchema = z.enum(["CAR", "MOTORBIKE", "TRUCK", "BUS", "OTHER"]);
 const notFound = () => new TRPCError({ code: "NOT_FOUND", message: "Không tìm thấy phiên đỗ xe" });
 const badRequest = (message: string) => new TRPCError({ code: "BAD_REQUEST", message });
 const normalizePlate = (plate: string) => plate.toUpperCase().replace(/[^\p{L}\p{N}]/gu, "");
-const validVietnamesePlate = (plate: string) => /^[1-9]\d[A-Z]{1,2}\d{4,5}$/.test(normalizePlate(plate));
-const normalizeDetectorBox = (event: { bbox: { x1: number; y1: number; x2: number; y2: number }; frame: { width: number; height: number } }) => ({
-    x: event.bbox.x1 / event.frame.width,
-    y: event.bbox.y1 / event.frame.height,
-    width: (event.bbox.x2 - event.bbox.x1) / event.frame.width,
-    height: (event.bbox.y2 - event.bbox.y1) / event.frame.height,
-    coordinateSpace: "normalized" as const,
-});
 const snapshotOf = (rule: typeof pricingRules.$inferSelect): PricingSnapshot => ({
     baseFeeVnd: rule.baseFeeVnd,
     baseMinutes: rule.baseMinutes,
@@ -135,10 +123,8 @@ export const sessionsRouter = router({
     create: operatorProcedure        .input(            z.object({                licensePlate: z.string().trim().min(1).max(20),                vehicleType: vehicleTypeSchema,                entryGateId: z.string().uuid(),                spaceId: z.string().uuid(),                entryDetectionId: z.string().uuid().optional(),            }),        )        .mutation(async ({ ctx, input }) => {            const licensePlate = normalizePlate(input.licensePlate);            if (!licensePlate) throw badRequest("Biển số xe không hợp lệ");            try {                return await ctx.db.transaction(async (tx) => {                    await tx.execute(sql`select id from parking_spaces where id = ${input.spaceId} for update`);                    const [place] = await tx                        .select({ space: parkingSpaces, lotId: parkingZones.lotId })                        .from(parkingSpaces)                        .innerJoin(parkingZones, eq(parkingSpaces.zoneId, parkingZones.id))                        .where(eq(parkingSpaces.id, input.spaceId))                        .limit(1);                    if (!place) throw badRequest("Vị trí đỗ xe không tồn tại");                    if (place.space.status !== "AVAILABLE")                        throw new TRPCError({ code: "CONFLICT", message: "Vị trí đỗ xe không còn trống" });                    if (place.space.vehicleType !== input.vehicleType)                        throw badRequest("Loại xe không phù hợp với vị trí đỗ");                    const [gate] = await tx.select().from(gates).where(eq(gates.id, input.entryGateId)).limit(1);                    if (!gate || !gate.isActive || gate.lotId !== place.lotId || !["ENTRY", "BOTH"].includes(gate.type))                        throw badRequest("Cổng vào không hợp lệ cho bãi đỗ này");                    const [registered] = await tx                        .select()                        .from(vehicles)                        .where(eq(vehicles.normalizedPlate, licensePlate))                        .limit(1);                    /* A plate its customer removed from their account is treated as an unregistered visitor. */                    const vehicle = registered?.ownerRemovedAt ? undefined : registered;                    if (vehicle && (vehicle.status !== "ACTIVE" || vehicle.vehicleType !== input.vehicleType))                        throw badRequest("Thông tin loại xe hoặc trạng thái xe đã đăng ký không hợp lệ");                    if (input.entryDetectionId) {                        const [evidence] = await tx                            .select()                            .from(plateDetections)                            .where(eq(plateDetections.id, input.entryDetectionId))                            .limit(1);                        if (                            !evidence ||                            evidence.gateId !== gate.id ||                            normalizePlate(evidence.plateNumber ?? "") !== licensePlate                        )                            throw badRequest("Bằng chứng nhận diện lúc vào không hợp lệ");                    }                    const [rule] = await tx                        .select()                        .from(pricingRules)                        .where(                            and(                                eq(pricingRules.lotId, place.lotId),                                eq(pricingRules.vehicleType, input.vehicleType),                                eq(pricingRules.isActive, true),                            ),                        )                        .orderBy(desc(pricingRules.updatedAt))                        .limit(1);                    if (!rule) throw badRequest("Chưa cấu hình bảng giá cho loại xe này");                    const [row] = await tx                        .insert(parkingSessions)                        .values({                            lotId: place.lotId,                            vehicleId: vehicle?.id,                            licensePlate,                            vehicleType: input.vehicleType,                            entryGateId: gate.id,                            spaceId: place.space.id,                            entryDetectionId: input.entryDetectionId,                            pricingRuleId: rule.id,                            pricingSnapshot: snapshotOf(rule),                            createdBy: ctx.user.id,                        })                        .returning({ id: parkingSessions.id });                    await tx                        .update(parkingSpaces)                        .set({ status: "OCCUPIED", updatedAt: new Date() })                        .where(eq(parkingSpaces.id, place.space.id));                    await tx.insert(auditLogs).values(auditValues(ctx.user, "SESSION_CREATED", row!.id));                    return { id: row!.id };                });            } catch (error) {                if (error instanceof TRPCError) throw error;                if ((error as { code?: string }).code === "23505")                    throw new TRPCError({                        code: "CONFLICT",                        message: "Xe đã có phiên hoạt động hoặc vị trí đã được sử dụng",                    });                throw error;            }        }),        rfidProcess: operatorProcedure
         .input(z.object({ uid: z.string().trim().min(1).max(64), gateId: z.string().uuid(), direction: z.enum(["ENTRY", "EXIT"]) }))
         .mutation(async ({ ctx, input }) => {
-            return await handleRfidScan({
-                uid: input.uid,
-                gateId: input.gateId,
-                direction: input.direction,
+            return await handleGateRfid({
+                ...input,
                 dbClient: ctx.db,
                 userId: ctx.user.id,
             });

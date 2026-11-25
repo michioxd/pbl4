@@ -1,6 +1,14 @@
 import { type DB } from "../../db/client.ts";
+import type { DetectorWireEvent } from "../../integrations/ai/detector-ws.ts";
 export declare const normalizePlate: (plate: string) => string;
 export declare const validVietnamesePlate: (plate: string) => boolean;
+interface NormalizedBox {
+    x: number;
+    y: number;
+    width: number;
+    height: number;
+    coordinateSpace: "normalized";
+}
 export declare const normalizeDetectorBox: (event: {
     bbox: {
         x1: number;
@@ -12,27 +20,22 @@ export declare const normalizeDetectorBox: (event: {
         width: number;
         height: number;
     };
-}) => {
-    x: number;
-    y: number;
-    width: number;
-    height: number;
-    coordinateSpace: "normalized";
-};
+}) => NormalizedBox;
 export declare function sendLcdMessage(dbClient: DB, deviceId: string | undefined, gateId: string, line1: string, line2: string, direction?: "ENTRY" | "EXIT", idle?: boolean): Promise<void>;
 export declare function openBarrier(dbClient: DB, deviceId: string | undefined, gateId: string, direction: "ENTRY" | "EXIT", idempotencyKey: string): Promise<void>;
 export interface HandleRfidScanInput {
     uid: string;
-    direction?: "ENTRY" | "EXIT";
+    direction: "ENTRY" | "EXIT";
     deviceId?: string;
-    gateId?: string;
+    gateId: string;
     dbClient?: DB;
     userId?: string;
-    detection?: import("../../integrations/ai/detector-ws.ts").DetectorWireEvent;
-    visitorButton?: boolean;
-    confirmPayment?: boolean;
-    expectedSessionId?: string;
-    expectedFeeVnd?: number;
+    detection: DetectorWireEvent;
+    confirmation?: {
+        sessionId: string;
+        feeVnd: number;
+        eventId: string;
+    };
 }
 export interface HandleRfidScanResult {
     sessionId: string;
@@ -46,3 +49,4 @@ export interface HandleRfidScanResult {
     awaitingPayment?: boolean;
 }
 export declare function handleRfidScan(input: HandleRfidScanInput): Promise<HandleRfidScanResult>;
+export {};

@@ -83,8 +83,8 @@ export declare const plateDetectionEventSchema: z.ZodObject<{
         coordinateSpace: "normalized";
     } | null;
     capturedAt: string;
-    schemaVersion: 1;
     eventId: string;
+    schemaVersion: 1;
     snapshotUrl?: string | undefined;
 }, {
     cameraId: string;
@@ -98,8 +98,8 @@ export declare const plateDetectionEventSchema: z.ZodObject<{
         coordinateSpace: "normalized";
     } | null;
     capturedAt: string;
-    schemaVersion: 1;
     eventId: string;
+    schemaVersion: 1;
     snapshotUrl?: string | undefined;
 }>;
 export type PlateDetectionEvent = z.infer<typeof plateDetectionEventSchema>;
@@ -113,13 +113,6 @@ export interface PlateDetectionProvider {
     listRecentDetections(input: DetectionQuery): Promise<PlateDetectionEvent[]>;
     normalizeExternalEvent(payload: unknown): PlateDetectionEvent;
 }
-export type FreshRecognition = {
-    detection: DetectorWireEvent;
-    snapshot: {
-        mimeType: "image/jpeg";
-        base64: string;
-    };
-};
 export declare function subscribePlatePreviews(listener: (event: PlateDetectionEvent) => void): () => void;
 export declare class MockDetectionProvider implements PlateDetectionProvider {
     listRecentDetections(_input: DetectionQuery): Promise<PlateDetectionEvent[]>;
@@ -129,27 +122,13 @@ export declare function normalizeDetectorEvent(payload: unknown, cameraId: strin
 export declare class DetectorDetectionProvider implements PlateDetectionProvider {
     private consumer?;
     private db?;
-    private url?;
     private readonly cameraCache;
     private readonly previewStats;
     start(db: DB, url: string): void;
     stop(): void;
     ingest(wire: DetectorWireEvent): Promise<void>;
     private publishPreview;
-    getLatestDetection(camera: "entry" | "exit"): DetectorWireEvent | undefined;
-    captureAndRecognize(camera: "entry" | "exit"): Promise<FreshRecognition>;
     listRecentDetections(input: DetectionQuery): Promise<PlateDetectionEvent[]>;
     normalizeExternalEvent(payload: unknown): PlateDetectionEvent;
 }
 export declare const detectionProvider: MockDetectionProvider | DetectorDetectionProvider;
-export declare function captureAndRecognize(camera: "entry" | "exit"): Promise<FreshRecognition>;
-export declare function getLatestRealtimeDetection(camera: "entry" | "exit"): DetectorWireEvent | undefined;
-export type ResolvedPlateEvidence = {
-    detection: DetectorWireEvent;
-    snapshot: {
-        mimeType: "image/jpeg";
-        base64: string;
-    } | null;
-    snapshotIsCrop: boolean;
-};
-export declare function resolvePlateDetection(camera: "entry" | "exit"): Promise<ResolvedPlateEvidence>;

@@ -9,15 +9,12 @@ import { detectionProvider, plateDetectionEventSchema, subscribePlatePreviews, t
 import { audit } from "../audit.ts";
 import { subscribeRfidProcess, type RfidProcessStatus } from "../sessions/rfid-events.ts";
 
-import { getGateWorkflow, handleVisitorButton } from "../sessions/gate-workflow.ts";
+import { getGateWorkflow, confirmExitPayment } from "../sessions/gate-workflow.ts";
 
 export const gatesRouter = router({
-    visitorRequest: operatorProcedure
-        .input(z.object({ gateId: z.string().uuid(), direction: z.enum(["ENTRY", "EXIT"]) }))
-        .mutation(({ ctx, input }) => handleVisitorButton({ ...input, userId: ctx.user.id })),
-    confirmVisitorPayment: operatorProcedure
+    confirmExitPayment: operatorProcedure
         .input(z.object({ gateId: z.string().uuid(), sessionId: z.string().uuid(), feeVnd: z.number().int().nonnegative() }))
-        .mutation(({ ctx, input }) => handleVisitorButton({ ...input, direction: "EXIT", userId: ctx.user.id })),
+        .mutation(({ ctx, input }) => confirmExitPayment({ ...input, userId: ctx.user.id })),
     workflow: staffProcedure.input(z.object({ gateId: z.string().uuid(), direction: z.enum(["ENTRY", "EXIT"]) }))
         .query(({ ctx, input }) => getGateWorkflow(input.gateId, input.direction, ctx.db)),
     rfidStatus: staffProcedure

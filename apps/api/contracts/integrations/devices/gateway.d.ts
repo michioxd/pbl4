@@ -25,13 +25,13 @@ export declare const deviceCommandRequestSchema: z.ZodObject<{
     timeoutMs: z.ZodDefault<z.ZodNumber>;
 }, "strip", z.ZodTypeAny, {
     deviceId: string;
-    capability: "display.show_message" | "rfid.read" | "vehicle.presence" | "barrier.open" | "barrier.close" | "barrier.status" | "buzzer.beep" | "ping";
+    capability: "rfid.read" | "vehicle.presence" | "barrier.open" | "barrier.close" | "barrier.status" | "display.show_message" | "buzzer.beep" | "ping";
     timeoutMs: number;
     idempotencyKey?: string | undefined;
     payload?: Record<string, unknown> | undefined;
 }, {
     deviceId: string;
-    capability: "display.show_message" | "rfid.read" | "vehicle.presence" | "barrier.open" | "barrier.close" | "barrier.status" | "buzzer.beep" | "ping";
+    capability: "rfid.read" | "vehicle.presence" | "barrier.open" | "barrier.close" | "barrier.status" | "display.show_message" | "buzzer.beep" | "ping";
     idempotencyKey?: string | undefined;
     payload?: Record<string, unknown> | undefined;
     timeoutMs?: number | undefined;
@@ -71,11 +71,11 @@ declare const deviceRegistrationSchema: z.ZodObject<{
     }>, "many">;
     barriers: z.ZodDefault<z.ZodArray<z.ZodEnum<["ENTRY", "EXIT"]>, "many">>;
     rfid: z.ZodOptional<z.ZodObject<{
-        shared: z.ZodLiteral<true>;
+        readers: z.ZodArray<z.ZodEnum<["ENTRY", "EXIT"]>, "many">;
     }, "strip", z.ZodTypeAny, {
-        shared: true;
+        readers: ("ENTRY" | "EXIT")[];
     }, {
-        shared: true;
+        readers: ("ENTRY" | "EXIT")[];
     }>>;
     display: z.ZodOptional<z.ZodObject<{
         type: z.ZodLiteral<"LCD1602">;
@@ -95,7 +95,7 @@ declare const deviceRegistrationSchema: z.ZodObject<{
     barriers: ("ENTRY" | "EXIT")[];
     firmwareVersion?: string | undefined;
     rfid?: {
-        shared: true;
+        readers: ("ENTRY" | "EXIT")[];
     } | undefined;
     display?: {
         type: "LCD1602";
@@ -111,7 +111,7 @@ declare const deviceRegistrationSchema: z.ZodObject<{
     firmwareVersion?: string | undefined;
     barriers?: ("ENTRY" | "EXIT")[] | undefined;
     rfid?: {
-        shared: true;
+        readers: ("ENTRY" | "EXIT")[];
     } | undefined;
     display?: {
         type: "LCD1602";
@@ -193,7 +193,7 @@ export declare class MqttDeviceGateway implements DeviceGateway {
     private readonly snapshots;
     private readonly pending;
     private readonly welcomed;
-    private readonly visitorEvents;
+    private readonly rfidEvents;
     private readonly prefix;
     private readonly heartbeatTimer;
     constructor();

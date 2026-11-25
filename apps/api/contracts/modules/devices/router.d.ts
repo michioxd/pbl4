@@ -87,7 +87,7 @@ export declare const devicesRouter: import("@trpc/server").TRPCBuiltRouter<{
     command: import("@trpc/server").TRPCMutationProcedure<{
         input: {
             deviceId: string;
-            command: "display.show_message" | "rfid.read" | "vehicle.presence" | "barrier.open" | "barrier.close" | "barrier.status" | "buzzer.beep" | "ping";
+            command: "rfid.read" | "vehicle.presence" | "barrier.open" | "barrier.close" | "barrier.status" | "display.show_message" | "buzzer.beep" | "ping";
             payload?: Record<string, unknown> | undefined;
         };
         output: {

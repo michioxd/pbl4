@@ -49,7 +49,7 @@ function registration(): void {
             sensorCount: slots.size,
             slots: [...slots.values()],
             barriers: ["ENTRY", "EXIT"],
-            rfid: { shared: true },
+            rfid: { readers: ["ENTRY", "EXIT"] },
             display: { type: "LCD1602" },
         },
         true,
@@ -96,7 +96,7 @@ function show(): void {
     console.log("\nCommands:");
     console.log("  help                         Show commands");
     console.log("  slot <id> <on|off>           Set parking sensor");
-    console.log("  rfid <uid> [entry|exit]      Publish shared RFID event");
+    console.log("  rfid <uid> <entry|exit>      Publish a scan from the chosen lane");
     console.log("  barrier <entry|exit> <open|close>");
     console.log("  lcd <line1> | <line2>        Set LCD 1602 text");
     console.log("  state                        Republish registration and state");
@@ -157,12 +157,14 @@ async function inputLoop(): Promise<void> {
             state();
             event("vehicle.presence", { slotId: slot.id, sensorId: slot.sensorId, occupied: slot.occupied });
             console.log(`${slot.id} => ${slot.occupied ? "occupied" : "free"}`);
-        } else if (name === "rfid" && args[0]) {
+        } else if (name === "rfid") {
+            const uid = args[0]?.toUpperCase();
             const direction = args[1]?.toUpperCase();
-            event("rfid.read", {
-                uid: args[0].toUpperCase(),
-                ...(direction === "ENTRY" || direction === "EXIT" ? { direction } : {}),
-            });
+            if (!uid || !/^(?:[0-9A-F]{2}){2,32}$/.test(uid) || (direction !== "ENTRY" && direction !== "EXIT")) {
+                console.log("Usage: rfid <hex-uid> <entry|exit>");
+                continue;
+            }
+            event("rfid.read", { uid, direction });
             console.log(`RFID event published: ${args[0]}`);
         } else if (name === "barrier" && args.length >= 2) {
             const barrierArg = args[0];
