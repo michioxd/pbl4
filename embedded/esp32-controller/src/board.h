@@ -4,7 +4,7 @@
 #include "config.h"
 
 constexpr int STATUS_LED_PIN = 2;
-constexpr int LCD_SDA_PIN = 21, LCD_SCL_PIN = 22;
+constexpr int LCD_SDA_PIN = 25, LCD_SCL_PIN = 26;
 constexpr int RFID_RST_PIN = 4, RFID_SS_PIN = 5, RFID_SCK_PIN = 18, RFID_MISO_PIN = 19, RFID_MOSI_PIN = 23;
 
 struct BarrierPins

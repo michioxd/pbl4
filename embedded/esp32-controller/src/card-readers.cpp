@@ -1,5 +1,6 @@
 #include "card-readers.h"
 #include "board.h"
+#include "buzzer.h"
 #include "mqtt-link.h"
 #include <MFRC522.h>
 #include <SPI.h>
@@ -107,6 +108,7 @@ void CardReader::report(const char *uid)
   strlcpy(lastUid, uid, sizeof(lastUid));
   lastAt = now;
   Serial.printf("[RFID] %s UID=%s\n", direction, uid);
+  queueBeeps(3, SHORT_BEEP_MS);
   cJSON *payload = cJSON_CreateObject();
   cJSON_AddStringToObject(payload, "uid", uid);
   cJSON_AddStringToObject(payload, "direction", direction);

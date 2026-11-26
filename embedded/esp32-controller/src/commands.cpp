@@ -1,6 +1,7 @@
 #include "commands.h"
 #include "barriers.h"
 #include "board.h"
+#include "buzzer.h"
 #include "display.h"
 #include "mqtt-link.h"
 #include "protocol.h"
@@ -16,10 +17,6 @@ struct Result
 };
 Result results[CACHE_SIZE];
 Preferences preferences;
-uint32_t beepSince = 0;
-unsigned beepRemaining = 0, beepDuration = 0;
-bool beepOn = false;
-int beepCommand = -1;
 
 bool remember()
 {
@@ -219,7 +216,7 @@ void handleCommand(const char *text, const char *deviceId)
   else if (!strcmp(type, "buzzer.beep"))
   {
     unsigned count, duration;
-    if (BUZZER_PIN < 0 || beepRemaining || !numberOption(payload, "count", 1, 10, count) || !numberOption(payload, "durationMs", 100, 2000, duration))
+    if (!buzzerAvailable() || buzzerBusy() || !numberOption(payload, "count", 1, 10, count) || !numberOption(payload, "durationMs", 100, 2000, duration))
     {
       reject("Buzzer unavailable, busy, or invalid payload");
       return;
@@ -231,12 +228,7 @@ void handleCommand(const char *text, const char *deviceId)
       cJSON_Delete(json);
       return;
     }
-    beepRemaining = count * 2 - 1;
-    beepCommand = index;
-    beepDuration = duration;
-    beepSince = millis();
-    beepOn = true;
-    digitalWrite(BUZZER_PIN, HIGH);
+    queueBeeps(count, duration, index);
     finish(index, "ACCEPTED", "Buzzer started");
     // Completion is recorded by the non-blocking buzzer poll.
   }
@@ -251,20 +243,4 @@ void handleCommand(const char *text, const char *deviceId)
     return;
   }
   cJSON_Delete(json);
-}
-
-void pollBuzzer()
-{
-  if (beepRemaining && uint32_t(millis() - beepSince) >= beepDuration)
-  {
-    beepSince = millis();
-    --beepRemaining;
-    beepOn = !beepOn;
-    digitalWrite(BUZZER_PIN, beepOn ? HIGH : LOW);
-    if (!beepRemaining)
-    {
-      finish(beepCommand, "COMPLETED", "Buzzer finished");
-      beepCommand = -1;
-    }
-  }
 }

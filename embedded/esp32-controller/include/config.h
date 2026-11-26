@@ -50,8 +50,13 @@
 #ifndef EXIT_OBSTACLE_PIN
 #define EXIT_OBSTACLE_PIN -1
 #endif
+// GPIO34 is input-only on ESP32. Set -1 to disable sound.
 #ifndef BUZZER_PIN
-#define BUZZER_PIN -1
+#define BUZZER_PIN 27
+#endif
+// Passive piezo/speaker with a driver: PWM tone. Set 0 for an active buzzer.
+#ifndef BUZZER_TONE_HZ
+#define BUZZER_TONE_HZ 2400
 #endif
 // Arduino Uno EXIT bridge, UART2 at 9600 8N1. POST needs both RX and TX wired.
 #ifndef EXIT_UART_RX_PIN

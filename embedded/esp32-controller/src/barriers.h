@@ -11,5 +11,5 @@ bool atBarrierLimit(int lane, bool opening);
 // Returns the command error, or nullptr once movement starts.
 const char *startBarrierMove(int lane, bool opening, int command);
 enum class ServoCheck { Confirmed, Unverified, Failed };
-// Bench mode commands CLOSED; field mode checks inputs without driving PWM.
+// Bench POST cycles closed/open/closed; field POST only closes when safe.
 ServoCheck checkBarrierStartup(int lane);

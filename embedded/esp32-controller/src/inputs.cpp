@@ -62,11 +62,6 @@ void initInputs()
 {
   if (EMERGENCY_STOP_PIN >= 0)
     pinMode(EMERGENCY_STOP_PIN, INPUT);
-  if (BUZZER_PIN >= 0)
-  {
-    pinMode(BUZZER_PIN, OUTPUT);
-    digitalWrite(BUZZER_PIN, LOW);
-  }
   for (Slot &slot : slots)
     if (slot.id)
     {

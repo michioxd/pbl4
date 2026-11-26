@@ -308,9 +308,10 @@ its obstacle input, and the emergency-stop input are configured. Inputs are
 active LOW and need external pull-ups (especially GPIO34–39). GPIO overlaps,
 flash pins, and invalid pins halt startup. Emergency stop must independently
 cut actuator power: stopping servo PWM in software is not a mechanical stop.
-PWM is off on boot and after completion/fault. Faults latch until reboot and
-must be inspected before restart. Movement times out after 5 seconds by default
-(`MOVEMENT_TIMEOUT_MS`). There is no automatic closing or Serial movement bypass.
+PWM is off until the startup safety check permits closing, and after completion
+or fault. Faults latch until reboot and must be inspected before restart.
+Movement times out after 5 seconds by default (`MOVEMENT_TIMEOUT_MS`). There
+is no controller-side automatic closing after an open command or serial bypass.
 
 The servo signal pins are GPIO13 (ENTRY) and GPIO14 (EXIT). Power both servos
 from a separate supply sized for the hardware, with ground shared with the ESP32.
@@ -318,12 +319,21 @@ from a separate supply sized for the hardware, with ground shared with the ESP32
 Parking inputs are explicitly mapped with `PARKING_SLOTS` and debounced for
 200 ms; none are configured by default. Gate IR inputs are not parking slots.
 The two LCDs use I²C addresses 0x27 (ENTRY) and 0x26 (EXIT), with shared SDA
-on GPIO21 and SCL on GPIO22. The firmware uses 16 characters and two rows on
+on GPIO25 and SCL on GPIO26. The firmware uses 16 characters and two rows on
 each display. For 5 V backpacks, use a bidirectional I²C level shifter; do
 not pull the ESP32-side bus up to 5 V. Unsupported Unicode becomes `?`,
 never partial UTF-8 bytes. Display duration defaults to 5000 ms (1–60000).
-`BUZZER_PIN` configures an active buzzer; without it, beep commands are rejected.
-Beep count is 1–10 and pulse duration is 1–2000 ms, defaulting to 1/100 ms.
+`BUZZER_PIN` defaults to **GPIO27**. GPIO34 is input-only on this ESP32.
+Connect the sound module's input to GPIO27 and share GND. Use a suitable
+driver for a bare speaker; do not connect a low-impedance speaker directly
+to a GPIO. `BUZZER_TONE_HZ` defaults to 2400 Hz for a passive sounder; set it
+to `0` for an active-high buzzer, or set `BUZZER_PIN=-1` to disable sounds.
+
+The controller plays 1 short beep at startup, 2 after POST, 3 on a read from
+either RFID lane, and 4 the first time Wi-Fi and MQTT are ready. An open/close
+command that starts barrier movement queues one 500 ms beep. Bench motion
+during POST is silent. The sound queue is shared with `buzzer.beep`;
+that command takes 1–10 beeps of 1–2000 ms, defaulting to 1 beep of 100 ms.
 
 ### RFID wiring / Đấu dây RFID
 
@@ -355,16 +365,18 @@ Serial Monitor. On ESP32 boards that reserve GPIO16/17 for PSRAM, override
 `EXIT_UART_RX_PIN` and `EXIT_UART_TX_PIN` in `config.local.h` with free GPIOs
 (TX must support output). Do not reuse GPIO1/GPIO3 (USB console).
 
-Uno uses ASCII at **9600 baud, 8N1**. It starts with scanning enabled and
-prints `OK UNO READY`. A card scan produces `CARD UID=00AB12CD\r\n`. The ESP32
-ignores status/error lines and malformed card lines and suppresses consecutive
-reads of the same UID within two seconds independently for each reader.
+Uno uses ASCII at **9600 baud, 8N1**. Scanning starts automatically and cannot
+be disabled by UART commands. A scan produces `CARD UID=00AB12CD\r\n`.
+The Uno uses 1 MHz SPI, checks the RC522 version every 500 ms and retries a
+hardware reset via D9 every second while the reader is unresponsive. Two
+consecutive `0x00`/`0xFF` reads trigger recovery; scanning resumes on recovery.
+The ESP32 ignores unsolicited diagnostics during normal scanning and suppresses
+consecutive reads of the same UID within two seconds per reader.
 
 | Uno command (LF or CRLF) | Response |
 |---|---|
 | `PING` | `OK PONG` |
-| `STATUS` | `OK RC522 VERSION=0xNN SCAN=ON` or `… SCAN=OFF` (`NN` is two hex digits) |
-| `SCAN ON` / `SCAN OFF` | `OK SCAN ON` / `OK SCAN OFF` |
+| `STATUS` | `OK RC522 VERSION=0xNN SCAN=ON` (`NN` is the latest sampled version, two hex digits) |
 | Unrecognized command | `ERR UNKNOWN_COMMAND` |
 | Line exceeding 32 bytes before LF (including any CR) | `ERR LINE_TOO_LONG` |
 
@@ -377,11 +389,11 @@ pio device monitor -d embedded/arduino-uno-exit-gate --port COM3 --baud 9600
 ```
 
 Replace `COM3` with the Uno's port. For a bench check, open its USB serial
-monitor at 9600 baud with line endings enabled, send `PING` and `STATUS`, scan
-a card with scanning on, then confirm `SCAN OFF` suppresses further reads and
-`SCAN ON` restores them. Reconnect the bridge; with ESP32 MQTT online and UTC
-synchronized, subscribe to the actual device's event topic (replace the example
-host and UUID, and add the broker's authentication options if required):
+monitor at 9600 baud with line endings enabled, send `PING` and `STATUS`, then
+scan a card without sending an enable command. A persistent `0xFF`/`0x00`
+after recovery indicates an unresolved SPI or power issue; verify 3.3 V at
+the reader, common GND and level shifting on the Uno outputs. Reconnect the
+bridge, then subscribe to the device event topic once MQTT and UTC are ready:
 
 ```sh
 mosquitto_sub -h 192.168.1.100 -p 1883 -q 1 -t pbl4/device/11111111-1111-4111-8111-111111111111/events
@@ -415,11 +427,14 @@ The onboard D2 LED (GPIO2) blinks at 10 Hz during startup/POST, 5 Hz without
 Wi-Fi, and about 3 Hz when Wi-Fi is connected but MQTT is not ready. It stays
 on while both links are ready and resumes blinking if either link drops.
 
-In field mode (`BARRIER_BENCH_TEST=0`), POST checks the safety inputs and
-reads each servo's endpoint switches without sending PWM. In bench mode,
-POST sends a close command as before; without a closed-limit switch it logs
-`UNVERIFIED`, not a confirmed movement. A servo check that fails latches that
-lane in `FAULT`. Other failures are logged; POST then continues to Wi-Fi startup.
+At boot, POST processes ENTRY then EXIT before starting Wi-Fi. Field mode
+(`BARRIER_BENCH_TEST=0`) only closes and skips movement if already at the
+closed limit. It requires both limits, obstacle detection and E-stop.
+In bench mode, POST commands CLOSE → OPEN → CLOSE, waiting up to
+`BARRIER_BENCH_SWEEP_MS` per movement. Without limit switches, it logs
+`UNVERIFIED` because physical movement cannot be confirmed. In either mode,
+POST stops and sets `FAULT` on unsafe input or if a configured limit is not
+reached in time.
 
 ### Controller storage / Lưu trạng thái controller
 

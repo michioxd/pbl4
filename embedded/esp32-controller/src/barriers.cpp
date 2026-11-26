@@ -1,5 +1,6 @@
 #include "barriers.h"
 #include "board.h"
+#include "buzzer.h"
 #include "commands.h"
 #include "mqtt-link.h"
 #include <ESP32Servo.h>
@@ -50,7 +51,7 @@ void barrierStatus(Barrier &b, const char *status)
 
 void initBarriers()
 {
-  // Field hardware is never driven during startup.
+  // Keep PWM off until the startup check has validated the safety inputs.
   for (Barrier &b : barriers)
   {
     pinMode(b.servoPin, OUTPUT);
@@ -113,6 +114,7 @@ const char *startBarrierMove(int lane, bool opening, int command)
   b.command = command;
   b.moving = true;
   barrierStatus(b, "MOVING");
+  queueBeeps(1, BARRIER_BEEP_MS);
   return nullptr;
 }
 
@@ -172,49 +174,71 @@ ServoCheck checkBarrierStartup(int lane)
   const char *failure = nullptr;
   const char *result = nullptr;
   bool confirmed = false;
-  if (unsafe(b))
+  if (!safetyConfigured(b))
+    failure = "safety GPIOs not configured; no PWM";
+  else if (unsafe(b))
     failure = "safety input active or contradictory limit switches";
-#if BARRIER_BENCH_TEST
+#if !BARRIER_BENCH_TEST
+  else if (active(b.closedPin))
+  {
+    confirmed = true;
+    result = "already at CLOSED limit";
+  }
+#endif
   else
   {
+#if BARRIER_BENCH_TEST
+    constexpr uint32_t movementTimeoutMs = BARRIER_BENCH_SWEEP_MS;
+    const bool phases[] = {false, true, false}; // End the bench test closed.
+#else
+    constexpr uint32_t movementTimeoutMs = MOVEMENT_TIMEOUT_MS;
+    const bool phases[] = {false};
+#endif
     b.servo.attach(b.servoPin, 500, 2400);
     if (!b.servo.attached())
       failure = "PWM attach failed";
     else
     {
-      bool stopped = unsafe(b);
-      if (!stopped)
+      bool allLimitsConfirmed = true;
+      for (const bool opening : phases)
       {
-        b.servo.write(0);
+        const int limitPin = opening ? b.openPin : b.closedPin;
+        if (unsafe(b))
+        {
+          failure = "safety input active before startup movement";
+          break;
+        }
+        b.servo.write(opening ? 90 : 0);
         const uint32_t started = millis();
-        while (!(stopped = unsafe(b)) && !active(b.closedPin) && uint32_t(millis() - started) < BARRIER_BENCH_SWEEP_MS)
+        bool stopped = false;
+        while (!(stopped = unsafe(b)) && !active(limitPin) && uint32_t(millis() - started) < movementTimeoutMs)
           delay(2);
+        if (stopped || unsafe(b))
+        {
+          failure = "safety input changed during startup movement";
+          break;
+        }
+        if (limitPin < 0)
+          allLimitsConfirmed = false;
+        else if (!active(limitPin))
+        {
+          failure = opening ? "open limit not reached" : "closed limit not reached";
+          break;
+        }
       }
       b.servo.detach();
-      if (stopped)
-        failure = "safety input changed during bench close";
-      else if (b.closedPin >= 0 && !active(b.closedPin))
-        failure = "closed limit not reached";
-      else
+      if (!failure)
       {
-        b.status = "CLOSED";
-        confirmed = b.closedPin >= 0;
-        result = confirmed ? "CLOSED limit confirmed (bench)" : "CLOSE PWM sent (bench); movement not verified";
+        confirmed = allLimitsConfirmed;
+#if BARRIER_BENCH_TEST
+        result = confirmed ? "CLOSE/OPEN/CLOSE limits reached (bench)" : "CLOSE/OPEN/CLOSE PWM sent (bench); movement not verified";
+#else
+        result = "CLOSED limit reached at startup";
+#endif
       }
     }
   }
-#else
-  else if (!safetyConfigured(b))
-    failure = "safety GPIOs not configured; no PWM";
-  else
-  {
-    const bool opened = active(b.openPin), closed = active(b.closedPin);
-    confirmed = opened || closed;
-    result = opened ? "OPEN limit active; no PWM" : closed ? "CLOSED limit active; no PWM" : "between limits; position not verified; no PWM";
-  }
-#endif
-  if (failure)
-    b.status = "FAULT";
+  b.status = failure ? "FAULT" : "CLOSED";
   Serial.printf("[POST] Servo %s (GPIO%d): %s - %s\n", b.type, b.servoPin,
                 failure ? "FAIL" : confirmed ? "OK" : "UNVERIFIED", failure ? failure : result);
   return failure ? ServoCheck::Failed : confirmed ? ServoCheck::Confirmed : ServoCheck::Unverified;

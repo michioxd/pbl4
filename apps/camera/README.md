@@ -1,17 +1,18 @@
 # Camera relay
 
-The relay pulls an ESP32 HTTP MJPEG URL and publishes JPEG frames over authenticated
-WebSocket feeds. The browser keeps its canvas preview; ESP32 does not push data
-into the relay and `/ingest` is no longer exposed.
+The relay pulls an HTTP MJPEG or RTSP camera URL, or captures a local webcam.
+It publishes JPEG frames over authenticated WebSocket and HTTP MJPEG feeds.
+The browser keeps its canvas preview; cameras do not push data into the relay
+and `/ingest` is no longer exposed.
 
-## ESP32 mode
+## Run the relay
 
 ```powershell
 $env:RELAY_CONFIG = ".\relay.toml"
 cargo run
 ```
 
-## Webcam demo mode
+## Webcam setup
 
 Install FFmpeg and make sure `ffmpeg.exe` is available on `PATH`. List DirectShow
 devices first:
@@ -20,11 +21,7 @@ devices first:
 ffmpeg -list_devices true -f dshow -i dummy
 ```
 
-Start the relay using the exact device name shown by FFmpeg:
-
-```powershell
-cargo run
-```
+Use the exact device name shown by FFmpeg in the camera configuration below.
 
 Configure both fixed cameras in `relay.toml`:
 
@@ -42,20 +39,18 @@ Replace the example URLs with the full actual MJPEG URLs (including port and pat
 FFmpeg pulls each source once per relay, independent of browser connections.
 Run only one relay per ESP32 and close direct camera previews: the firmware serves
 one stream at a time. A second reader can wait for HTTP headers and time out.
-HTTP input uses the MJPEG multipart demuxer with up to 1 MiB of probing and
-one second of analysis so codec dimensions can be discovered reliably. Output
-uses the `data` muxer with an explicit video map and `-flush_packets 1`: JPEG
-packets are forwarded without image muxer dimension/timestamp requirements.
+HTTP MJPEG input uses the multipart demuxer and forwards original JPEG packets
+without decoding, resizing or re-encoding.
 Startup has a 15-second first-frame deadline; subsequent complete frames have
 a five-second deadline. EOF, pipe errors and deadline expiry are distinguished
 from FFmpeg exits. Run `cargo test raw_mjpeg_copy_preserves_frames -- --ignored`
 with FFmpeg on PATH to check byte-for-byte JPEG passthrough.
 If direct HTTP also stalls, relay/muxer changes cannot restore the missing frames:
 check ESP32 Serial capture/send timings, Wi-Fi signal and power, and other readers.
-HTTP MJPEG sources use `-c:v copy`: original JPEG bytes, resolution and source frame
-cadence are preserved without decoding, resizing or re-encoding. Local webcam demo
-mode still encodes MJPEG at 10 FPS. Preview uses WebSocket only; the WebRTC offer
-endpoint and WebRTC/RTP dependencies have been removed.
+HTTP MJPEG preserves source resolution and frame cadence. Local webcams encode
+MJPEG at 10 FPS. RTSP pulls the first video stream over TCP and FFmpeg encodes it
+as JPEG at `max_fps`; audio is ignored. Browser preview uses WebSocket only;
+the WebRTC offer endpoint and WebRTC/RTP dependencies have been removed.
 If a stream ends or produces no valid frame for five seconds, the relay shows
 seven-color SMPTE dummy bars while retrying the source every five seconds.
 The first valid frame switches preview back to the source automatically, without
@@ -71,10 +66,20 @@ device = "HD Webcam"
 # Or an HTTP MJPEG source (device is not needed):
 # mode = "source_url"
 # source_url = "http://192.168.1.102:81/stream"
+
+# Or an RTSP source (device is not needed):
+# mode = "source_url"
+# source_url = "rtsp://192.168.1.102:554/stream"
 ```
 
 `device` must be the exact DirectShow webcam name. Legacy `demo`/`esp32` mode
 names remain accepted.
+
+RTSP cameras can use `rtsp://user:password@host:554/path`; percent-encode
+reserved characters in credentials. Keep credential-bearing configs private:
+the URL is passed in FFmpeg's process arguments. Use RTSP on a trusted network.
+If encoded frames exceed `max_jpeg_bytes`, choose a lower-resolution camera
+substream or raise that limit and `max_message_bytes` together.
 
 The API uses `CAMERA_MODE=rust`, `CAMERA_RELAY_URL`, and `CAMERA_RELAY_TOKEN`
 matching `live_token`. Browser preview uses

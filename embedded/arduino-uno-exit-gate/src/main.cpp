@@ -4,8 +4,14 @@
 
 constexpr byte SS_PIN = 10;
 constexpr byte RST_PIN = 9;
-MFRC522 rfid(SS_PIN, RST_PIN);
-bool autoScan = true;
+constexpr unsigned long HEALTH_INTERVAL_MS = 500;
+constexpr unsigned long RECOVERY_INTERVAL_MS = 1000;
+constexpr byte BAD_READ_LIMIT = 2;
+// Own the reset pin so recovery does not depend on SPI commands reaching the chip.
+MFRC522 rfid(SS_PIN, MFRC522::UNUSED_PIN);
+byte readerVersion = 0xFF, badReads = 0;
+bool readerReady = false;
+unsigned long lastHealthCheck = 0;
 
 char command[32];
 byte commandLength = 0;
@@ -23,11 +29,57 @@ bool commandIs(const char *expected)
   return commandLength == strlen(expected) && !memcmp(command, expected, commandLength);
 }
 
+bool spiResponding(byte version)
+{
+  return version != 0x00 && version != 0xFF;
+}
+
+void resetReader()
+{
+  digitalWrite(RST_PIN, LOW);
+  delay(2);
+  digitalWrite(RST_PIN, HIGH);
+  delay(50);
+  rfid.PCD_Init();
+  readerVersion = rfid.PCD_ReadRegister(MFRC522::VersionReg);
+  readerReady = spiResponding(readerVersion);
+  badReads = 0;
+  lastHealthCheck = millis();
+}
+
+void pollReaderHealth()
+{
+  const auto interval = readerReady ? HEALTH_INTERVAL_MS : RECOVERY_INTERVAL_MS;
+  const auto now = millis();
+  if (now - lastHealthCheck < interval)
+    return;
+
+  if (!readerReady)
+  {
+    resetReader();
+    if (readerReady)
+    {
+      Serial.print(F("[RFID] RC522 recovered VERSION=0x"));
+      printHexByte(readerVersion);
+      Serial.println();
+    }
+    return;
+  }
+  lastHealthCheck = now;
+  readerVersion = rfid.PCD_ReadRegister(MFRC522::VersionReg);
+  badReads = spiResponding(readerVersion) ? 0 : badReads + 1;
+  if (badReads == BAD_READ_LIMIT)
+  {
+    readerReady = false;
+    Serial.println(F("[RFID] RC522 SPI lost; retrying hardware reset"));
+  }
+}
+
 void printRfidStatus()
 {
   Serial.print(F("OK RC522 VERSION=0x"));
-  printHexByte(rfid.PCD_ReadRegister(MFRC522::VersionReg));
-  Serial.println(autoScan ? F(" SCAN=ON") : F(" SCAN=OFF"));
+  printHexByte(readerVersion);
+  Serial.println(F(" SCAN=ON"));
 }
 
 void handleCommand()
@@ -44,16 +96,6 @@ void handleCommand()
     Serial.println(F("OK PONG"));
   else if (commandIs("STATUS"))
     printRfidStatus();
-  else if (commandIs("SCAN ON"))
-  {
-    autoScan = true;
-    Serial.println(F("OK SCAN ON"));
-  }
-  else if (commandIs("SCAN OFF"))
-  {
-    autoScan = false;
-    Serial.println(F("OK SCAN OFF"));
-  }
   else
     Serial.println(F("ERR UNKNOWN_COMMAND"));
 }
@@ -62,7 +104,8 @@ void setup()
 {
   Serial.begin(9600, SERIAL_8N1);
   SPI.begin();
-  rfid.PCD_Init();
+  pinMode(RST_PIN, OUTPUT);
+  resetReader();
   Serial.println(F("OK UNO READY"));
   printRfidStatus();
 }
@@ -86,7 +129,8 @@ void loop()
       command[commandLength++] = static_cast<char>(value);
   }
 
-  if (!autoScan || !rfid.PICC_IsNewCardPresent() || !rfid.PICC_ReadCardSerial())
+  pollReaderHealth();
+  if (!readerReady || badReads || !rfid.PICC_IsNewCardPresent() || !rfid.PICC_ReadCardSerial())
     return;
   Serial.print(F("CARD UID="));
   for (byte i = 0; i < rfid.uid.size; ++i)

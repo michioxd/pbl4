@@ -1,5 +1,6 @@
 #include "barriers.h"
 #include "board.h"
+#include "buzzer.h"
 #include "card-readers.h"
 #include "commands.h"
 #include "display.h"
@@ -34,6 +35,17 @@ void statusLedTask(void *)
       on = !on;
   }
 }
+
+// At these boot milestones no barrier is moving and MQTT is not running yet.
+void playBootBeeps(uint8_t count)
+{
+  queueBeeps(count, SHORT_BEEP_MS);
+  while (buzzerBusy())
+  {
+    delay(2);
+    pollBuzzer();
+  }
+}
 }
 
 void setup()
@@ -49,11 +61,14 @@ void setup()
   digitalWrite(STATUS_LED_PIN, HIGH);
   if (xTaskCreate(statusLedTask, "status-led", 2048, nullptr, 1, &statusLed) != pdPASS)
     Serial.println("Cannot start status LED task");
+  initBuzzer();
+  playBootBeeps(1);
   setenv("TZ", "UTC0", 1);
   tzset();
   initInputs();
   initBarriers();
   runPowerOnSelfCheck();
+  playBootBeeps(2);
   initMqttLink();
 }
 
@@ -65,6 +80,12 @@ void loop()
   pollCardReaders();
   const bool wifiConnected = WiFi.status() == WL_CONNECTED;
   const bool brokerConnected = wifiConnected && mqttConnected();
+  static bool startupAnnounced = false;
+  if (brokerConnected && !startupAnnounced)
+  {
+    queueBeeps(4, SHORT_BEEP_MS);
+    startupAnnounced = true;
+  }
   const uint32_t halfPeriodMs = !wifiConnected ? WIFI_HALF_PERIOD_MS : !brokerConnected ? MQTT_HALF_PERIOD_MS : 0;
   static uint32_t lastHalfPeriodMs = POST_HALF_PERIOD_MS;
   if (statusLed && halfPeriodMs != lastHalfPeriodMs)
