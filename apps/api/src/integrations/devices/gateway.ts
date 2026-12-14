@@ -4,6 +4,7 @@ import { config } from "../../config.ts";
 import { db } from "../../db/client.ts";
 import { devices, deviceEvents, parkingSpaces, auditLogs } from "../../db/schema/index.ts";
 import { eq, inArray } from "drizzle-orm";
+import { handleGateRfid } from "../../modules/sessions/gate-workflow.ts";
 
 export const deviceCapabilitySchema = z.enum([
     "rfid.read",
@@ -57,7 +58,14 @@ const deviceRegistrationSchema = z.object({
         )
         .max(512),
     barriers: z.array(z.enum(["ENTRY", "EXIT"])).default([]),
-    rfid: z.object({ shared: z.literal(true) }).optional(),
+    rfid: z
+        .object({
+            readers: z
+                .array(z.enum(["ENTRY", "EXIT"]))
+                .min(1)
+                .max(2),
+        })
+        .optional(),
     display: z.object({ type: z.literal("LCD1602") }).optional(),
 });
 
@@ -79,10 +87,17 @@ export const deviceStateSchema = z.object({
 const deviceEventSchema = z.object({
     eventId: z.string().min(1).max(128),
     deviceId: z.string().uuid(),
-    type: z.enum(["rfid.read", "vehicle.presence", "barrier.status", "sensor.state", "visitor.request"]),
+    type: z.enum(["rfid.read", "vehicle.presence", "barrier.status", "sensor.state"]),
     occurredAt: z.string().datetime(),
     payload: z.record(z.unknown()),
 });
+
+const rfidReadSchema = z
+    .object({
+        uid: z.string().regex(/^(?:[0-9A-F]{2}){2,32}$/i),
+        direction: z.enum(["ENTRY", "EXIT"]),
+    })
+    .strict();
 
 const commandAckSchema = z.object({
     commandId: z.string().uuid(),
@@ -90,6 +105,8 @@ const commandAckSchema = z.object({
     status: z.enum(["ACCEPTED", "REJECTED", "COMPLETED", "ERROR"]),
     message: z.string().max(512).optional(),
 });
+
+const clockNonce = /^[0-9a-f]{32}$/;
 
 export interface DeviceGateway {
     getDeviceStatus(deviceId: string): Promise<DeviceStatus>;
@@ -119,8 +136,7 @@ export class MqttDeviceGateway implements DeviceGateway {
     private readonly snapshots = new Map<string, DeviceSnapshot>();
     private readonly pending = new Map<string, (result: DeviceCommandResult) => void>();
     private readonly welcomed = new Set<string>();
-    // ponytail: deduplicate the last 100 button events in memory; use durable IDs for multi-instance MQTT consumers.
-    private readonly visitorEvents = new Set<string>();
+    private readonly rfidEvents = new Map<string, number>();
     private readonly prefix: string;
     private readonly heartbeatTimer: ReturnType<typeof setInterval>;
 
@@ -139,6 +155,7 @@ export class MqttDeviceGateway implements DeviceGateway {
                 `${this.prefix}/device/+/events`,
                 `${this.prefix}/device/+/command-ack`,
                 `${this.prefix}/device/+/availability`,
+                `${this.prefix}/device/+/time-request`,
             ];
             void Promise.all(topics.map((topic) => this.client.subscribeAsync(topic, { qos: 1 })))
                 .then(() => {
@@ -303,17 +320,31 @@ export class MqttDeviceGateway implements DeviceGateway {
     }
 
     private async handleMessage(topic: string, raw: Buffer, retained = false): Promise<void> {
+        const [prefix, scope, deviceId, kind, ...rest] = topic.split("/");
+        if (prefix !== this.prefix || scope !== "device" || !deviceId || !kind || rest.length) return;
+        if (kind === "time-request") {
+            if (
+                retained ||
+                raw.length !== 32 ||
+                !clockNonce.test(raw.toString("latin1")) ||
+                !z.string().uuid().safeParse(deviceId).success
+            )
+                return;
+            await this.client.publishAsync(
+                `${this.prefix}/device/${deviceId}/time-response`,
+                JSON.stringify({ nonce: raw.toString("ascii"), epochMs: Date.now() }),
+                { qos: 1, retain: false },
+            );
+            return;
+        }
         console.log(`[MQTT] IoT message received: ${topic} ${raw.toString("utf8")}`);
-        const parts = topic.split("/");
-        const kind = parts.at(-1);
-        if (!parts[0] || parts[0] !== this.prefix || parts[1] !== "device" || !parts[2] || !kind) return;
         if (kind === "availability") {
             const availability = raw.toString("utf8").trim().replace(/^"|"$/g, "");
             if (availability !== "online" && availability !== "offline") {
                 console.error("[MQTT] invalid availability:", availability);
                 return;
             }
-            if (availability === "offline" || !retained) this.welcomed.delete(parts[2]);
+            if (availability === "offline" || !retained) this.welcomed.delete(deviceId);
             await db
                 .update(devices)
                 .set({
@@ -321,8 +352,8 @@ export class MqttDeviceGateway implements DeviceGateway {
                     lastSeenAt: availability === "online" ? new Date() : undefined,
                     updatedAt: new Date(),
                 })
-                .where(eq(devices.id, parts[2]));
-            this.publishUpdate(parts[2], availability === "online" ? "ONLINE" : "OFFLINE", "availability");
+                .where(eq(devices.id, deviceId));
+            this.publishUpdate(deviceId, availability === "online" ? "ONLINE" : "OFFLINE", "availability");
             return;
         }
         let value: unknown;
@@ -455,6 +486,19 @@ export class MqttDeviceGateway implements DeviceGateway {
                 console.error("[MQTT] invalid device event:", event.error.message);
                 return;
             }
+            if (retained || event.data.deviceId !== deviceId) return;
+            const scan = event.data.type === "rfid.read" ? rfidReadSchema.safeParse(event.data.payload) : undefined;
+            if (scan) {
+                const now = Date.now();
+                const occurredAt = Date.parse(event.data.occurredAt);
+                const readers = this.snapshots.get(event.data.deviceId)?.rfid?.readers;
+                if (!scan.success || !readers?.includes(scan.data.direction) || Math.abs(now - occurredAt) > 3000)
+                    return;
+                const eventKey = `${event.data.deviceId}:${event.data.eventId}`;
+                for (const [key, expires] of this.rfidEvents) if (expires <= now) this.rfidEvents.delete(key);
+                if (this.rfidEvents.has(eventKey)) return;
+                this.rfidEvents.set(eventKey, occurredAt + 3001);
+            }
             console.log(
                 `[MQTT] IoT event ${event.data.type} from ${event.data.deviceId}:`,
                 JSON.stringify(event.data.payload),
@@ -474,60 +518,14 @@ export class MqttDeviceGateway implements DeviceGateway {
                 .where(eq(devices.id, event.data.deviceId));
             this.publishUpdate(event.data.deviceId, "ONLINE", "event");
 
-            if (event.data.type === "visitor.request") {
-                const payload = z
-                    .object({ direction: z.enum(["ENTRY", "EXIT"]) })
-                    .strict()
-                    .safeParse(event.data.payload);
-                const eventKey = `${event.data.deviceId}:${event.data.eventId}`;
-                if (
-                    retained ||
-                    event.data.deviceId !== parts[2] ||
-                    !payload.success ||
-                    Math.abs(Date.now() - Date.parse(event.data.occurredAt)) > 10_000 ||
-                    this.visitorEvents.has(eventKey)
-                )
-                    return;
-                this.visitorEvents.add(eventKey);
-                if (this.visitorEvents.size > 100) this.visitorEvents.delete(this.visitorEvents.values().next().value!);
-                void import("../../modules/sessions/gate-workflow.ts")
-                    .then(({ handleVisitorButton }) =>
-                        handleVisitorButton({
-                            deviceId: event.data.deviceId,
-                            direction: payload.data.direction,
-                        }),
-                    )
-                    .catch((error) =>
-                        console.error("[MQTT] Visitor button failed:", error instanceof Error ? error.message : error),
-                    );
-            }
-            if (event.data.type === "rfid.read") {
-                const payload = event.data.payload as { uid?: string; direction?: "ENTRY" | "EXIT" };
-                if (payload?.uid) {
-                    console.log(
-                        `[MQTT] Triggering RFID workflow for ${event.data.deviceId}: UID=${payload.uid}, direction=${payload.direction ?? "auto"}`,
-                    );
-                    const uid = payload.uid.trim().toUpperCase();
-                    void import("../../modules/sessions/gate-workflow.ts")
-                        .then(({ handleGateRfid }) =>
-                            handleGateRfid({ uid, direction: payload.direction, deviceId: event.data.deviceId }),
-                        )
-                        .catch(async () => {
-                            // No live detection context (e.g. shared reader without camera): self-capture plate.
-                            const { handleRfidScan } = await import("../../modules/sessions/rfid-service.ts");
-                            return handleRfidScan({
-                                uid,
-                                direction: payload.direction,
-                                deviceId: event.data.deviceId,
-                            });
-                        })
-                        .catch((err: unknown) => {
-                            console.error(
-                                "[MQTT] RFID scan workflow failed:",
-                                err instanceof Error ? err.message : err,
-                            );
-                        });
-                }
+            if (scan?.success) {
+                await handleGateRfid({
+                    ...scan.data,
+                    deviceId: event.data.deviceId,
+                    scannedAt: Date.parse(event.data.occurredAt),
+                }).catch((error) =>
+                    console.warn("[MQTT] RFID scan refused:", error instanceof Error ? error.message : error),
+                );
             }
             return;
         }

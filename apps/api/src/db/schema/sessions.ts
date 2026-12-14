@@ -1,4 +1,17 @@
-import { pgTable, uuid, varchar, text, integer, boolean, timestamp, pgEnum, jsonb } from "drizzle-orm/pg-core";
+import { sql } from "drizzle-orm";
+import {
+    pgTable,
+    uuid,
+    varchar,
+    text,
+    integer,
+    boolean,
+    timestamp,
+    pgEnum,
+    jsonb,
+    check,
+    uniqueIndex,
+} from "drizzle-orm/pg-core";
 import { vehicles } from "./vehicles.ts";
 import { gates } from "./gates.ts";
 import { parkingLots, parkingSpaces, pricingRules, vehicleTypeEnum } from "./parking.ts";
@@ -14,8 +27,9 @@ export const sessionStatusEnum = pgEnum("session_status", [
     "CANCELLED",
 ]);
 
+export const walletTransactionTypeEnum = pgEnum("wallet_transaction_type", ["TOPUP", "CHARGE", "REFUND"]);
 export const paymentStatusEnum = pgEnum("payment_status", ["PENDING", "PAID", "FAILED", "REFUNDED"]);
-export const paymentMethodEnum = pgEnum("payment_method", ["CASH", "CARD", "TRANSFER", "SIMULATED"]);
+export const paymentMethodEnum = pgEnum("payment_method", ["CASH", "CARD", "TRANSFER", "SIMULATED", "WALLET"]);
 
 export const parkingSessions = pgTable("parking_sessions", {
     id: uuid("id").primaryKey().defaultRandom(),
@@ -58,3 +72,29 @@ export const payments = pgTable("payments", {
     processedAt: timestamp("processed_at", { withTimezone: true }),
     createdAt: timestamp("created_at", { withTimezone: true }).notNull().defaultNow(),
 });
+
+export const walletTransactions = pgTable(
+    "wallet_transactions",
+    {
+        id: uuid("id").primaryKey().defaultRandom(),
+        userId: uuid("user_id")
+            .notNull()
+            .references(() => users.id),
+        type: walletTransactionTypeEnum("type").notNull(),
+        amountVnd: integer("amount_vnd").notNull(),
+        balanceAfterVnd: integer("balance_after_vnd").notNull(),
+        sessionId: uuid("session_id").references(() => parkingSessions.id, { onDelete: "set null" }),
+        providerRef: varchar("provider_ref", { length: 256 }),
+        idempotencyKey: varchar("idempotency_key", { length: 128 }),
+        createdAt: timestamp("created_at", { withTimezone: true }).notNull().defaultNow(),
+    },
+    (table) => [
+        check("wallet_transactions_amount_positive", sql`${table.amountVnd} > 0`),
+        check("wallet_transactions_balance_non_negative", sql`${table.balanceAfterVnd} >= 0`),
+        uniqueIndex("wallet_transactions_user_idempotency").on(table.userId, table.idempotencyKey),
+        // Last line of defence against charging one session twice.
+        uniqueIndex("wallet_transactions_one_charge_per_session")
+            .on(table.sessionId)
+            .where(sql`${table.type} = 'CHARGE'`),
+    ],
+);

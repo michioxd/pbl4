@@ -13,11 +13,14 @@ test("Express forwards session cookies written to context response headers", asy
             return { ok: true };
         }),
     });
-    app.use("/trpc", createExpressMiddleware({
-        router: testRouter,
-        createContext: createExpressContext,
-        responseMeta: expressResponseMeta,
-    }));
+    app.use(
+        "/trpc",
+        createExpressMiddleware({
+            router: testRouter,
+            createContext: createExpressContext,
+            responseMeta: expressResponseMeta,
+        }),
+    );
     const server = app.listen(0, "127.0.0.1");
     try {
         await once(server, "listening");
@@ -28,6 +31,6 @@ test("Express forwards session cookies written to context response headers", asy
         expect(response.headers.get("set-cookie")).toBe("session=test-token; Path=/; HttpOnly; SameSite=Strict");
         expect(await response.json()).toEqual({ result: { data: { ok: true } } });
     } finally {
-        await new Promise<void>((resolve, reject) => server.close((error) => error ? reject(error) : resolve()));
+        await new Promise<void>((resolve, reject) => server.close((error) => (error ? reject(error) : resolve())));
     }
 });

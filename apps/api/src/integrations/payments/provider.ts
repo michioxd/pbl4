@@ -1,7 +1,7 @@
 import { z } from "zod";
 
 export const paymentRequestSchema = z.object({
-    sessionId: z.string().uuid(),
+    sessionId: z.string().uuid().optional(), // absent for wallet top-ups
     amountVnd: z.number().int().nonnegative(),
     idempotencyKey: z.string().min(1),
     description: z.string().optional(),

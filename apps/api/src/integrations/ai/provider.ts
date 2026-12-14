@@ -4,7 +4,7 @@ import { config } from "../../config.ts";
 import type { DB } from "../../db/client.ts";
 import { cameras, plateDetections } from "../../db/schema/index.ts";
 import { DetectorWsConsumer, detectorWireSchema, type DetectorWireEvent } from "./detector-ws.ts";
-import WebSocket from "ws";
+import { handleGateDetection } from "../../modules/sessions/gate-workflow.ts";
 
 export const boundingBoxSchema = z
     .object({
@@ -48,10 +48,6 @@ export interface PlateDetectionProvider {
     normalizeExternalEvent(payload: unknown): PlateDetectionEvent;
 }
 
-export type FreshRecognition = {
-    detection: DetectorWireEvent;
-    snapshot: { mimeType: "image/jpeg"; base64: string };
-};
 const previewSubscribers = new Set<(event: PlateDetectionEvent) => void>();
 export function subscribePlatePreviews(listener: (event: PlateDetectionEvent) => void): () => void {
     previewSubscribers.add(listener);
@@ -92,14 +88,12 @@ export function normalizeDetectorEvent(payload: unknown, cameraId: string): Plat
 export class DetectorDetectionProvider implements PlateDetectionProvider {
     private consumer?: DetectorWsConsumer;
     private db?: DB;
-    private url?: string;
     private readonly cameraCache = new Map<string, { id: string }>();
     private readonly previewStats = new Map<string, { count: number; loggedAt: number }>();
 
     start(db: DB, url: string): void {
         if (this.consumer) return;
         this.db = db;
-        this.url = url;
         this.consumer = new DetectorWsConsumer(url, (wire) => this.publishPreview(wire));
         this.consumer.start();
     }
@@ -107,7 +101,6 @@ export class DetectorDetectionProvider implements PlateDetectionProvider {
     stop(): void {
         this.consumer?.stop();
         this.consumer = undefined;
-        this.url = undefined;
         this.cameraCache.clear();
         this.previewStats.clear();
     }
@@ -175,9 +168,7 @@ export class DetectorDetectionProvider implements PlateDetectionProvider {
             stats.loggedAt = now;
         }
         this.previewStats.set(wire.camera, stats);
-        void import("../../modules/sessions/gate-workflow.ts")
-            .then(({ handleGateDetection }) => handleGateDetection(wire))
-            .catch((error) => console.error("[GATE] detection workflow failed:", error));
+        void handleGateDetection(wire).catch((error) => console.error("[GATE] detection workflow failed:", error));
         for (const listener of previewSubscribers) {
             try {
                 listener(event);
@@ -185,52 +176,6 @@ export class DetectorDetectionProvider implements PlateDetectionProvider {
                 console.error("[detector-preview] Listener error:", err);
             }
         }
-    }
-
-    getLatestDetection(camera: "entry" | "exit"): DetectorWireEvent | undefined {
-        return this.consumer?.recent.filter((e) => e.camera === camera).at(-1);
-    }
-
-    async captureAndRecognize(camera: "entry" | "exit"): Promise<FreshRecognition> {
-        if (!this.url) throw new Error("Detector provider is not started");
-        const url = this.url.replace(/\/ws\/detections$/, "/ws/recognize");
-        const requestId = crypto.randomUUID();
-        return await new Promise((resolve, reject) => {
-            const socket = new WebSocket(url, { maxPayload: 16 * 1024 * 1024 });
-            const timer = setTimeout(() => {
-                socket.terminate();
-                reject(new Error("Detector recognition timeout"));
-            }, 10000);
-            socket.on("error", (error) => {
-                clearTimeout(timer);
-                reject(error);
-            });
-            socket.on("message", (data, isBinary) => {
-                if (isBinary) return;
-                let payload: unknown;
-                try {
-                    payload = JSON.parse(data.toString());
-                } catch {
-                    return;
-                }
-                const response = z.object({
-                    requestId: z.literal(requestId),
-                    status: z.enum(["recognized", "no_plate", "ambiguous", "error"]),
-                    detection: detectorWireSchema.optional(),
-                    snapshot: z.object({ mimeType: z.literal("image/jpeg"), base64: z.string().min(1) }).optional(),
-                    error: z.string().optional(),
-                }).safeParse(payload);
-                if (!response.success) return;
-                clearTimeout(timer);
-                socket.close();
-                if (response.data.status !== "recognized" || !response.data.detection || !response.data.snapshot) {
-                    reject(new Error(response.data.error ?? `Detector returned ${response.data.status}`));
-                    return;
-                }
-                resolve({ detection: response.data.detection, snapshot: response.data.snapshot });
-            });
-            socket.once("open", () => socket.send(JSON.stringify({ requestId, camera })));
-        });
     }
 
     async listRecentDetections(input: DetectionQuery): Promise<PlateDetectionEvent[]> {
@@ -277,48 +222,3 @@ export class DetectorDetectionProvider implements PlateDetectionProvider {
 }
 
 export const detectionProvider = config.detectorWsUrl ? new DetectorDetectionProvider() : new MockDetectionProvider();
-
-export async function captureAndRecognize(camera: "entry" | "exit"): Promise<FreshRecognition> {
-    if (!(detectionProvider instanceof DetectorDetectionProvider))
-        throw new Error("Fresh detector recognition is not configured");
-    return detectionProvider.captureAndRecognize(camera);
-}
-
-export function getLatestRealtimeDetection(camera: "entry" | "exit"): DetectorWireEvent | undefined {
-    if (detectionProvider instanceof DetectorDetectionProvider) {
-        return detectionProvider.getLatestDetection(camera);
-    }
-    return undefined;
-}
-
-export type ResolvedPlateEvidence = {
-    detection: DetectorWireEvent;
-    snapshot: { mimeType: "image/jpeg"; base64: string } | null;
-    // True when `snapshot` is already the cropped plate region (no bbox needed on the client).
-    snapshotIsCrop: boolean;
-};
-
-export async function resolvePlateDetection(camera: "entry" | "exit"): Promise<ResolvedPlateEvidence> {
-    const recent = getLatestRealtimeDetection(camera);
-    const recentAgeMs = recent ? Date.now() - Date.parse(recent.timestamp) : Number.POSITIVE_INFINITY;
-    const cropSnapshot = (crop?: string): { mimeType: "image/jpeg"; base64: string } | null =>
-        crop ? { mimeType: "image/jpeg", base64: crop } : null;
-
-    // Fast path: the detector already streams detections (with a server-side plate crop).
-    // Reusing it avoids a slow dedicated recognition round-trip on every card scan.
-    if (recent && recentAgeMs < 4000) {
-        return { detection: recent, snapshot: cropSnapshot(recent.crop), snapshotIsCrop: true };
-    }
-
-    // Fallback: no recent detection — ask the detector for a dedicated capture (full frame + bbox).
-    try {
-        const result = await captureAndRecognize(camera);
-        return { detection: result.detection, snapshot: result.snapshot, snapshotIsCrop: false };
-    } catch (err) {
-        console.warn(`[AI] Fresh capture failed for ${camera} (${(err as Error).message}), checking recent realtime detections`);
-    }
-
-    // Last resort: a recent (up to 30s) realtime detection.
-    if (recent && recentAgeMs < 30_000) return { detection: recent, snapshot: cropSnapshot(recent.crop), snapshotIsCrop: true };
-    throw new Error("Không nhận diện được biển số xe trước camera");
-}

@@ -1,7 +1,7 @@
 import { and, count, eq, sql } from "drizzle-orm";
 import { TRPCError } from "@trpc/server";
 import { db, type DB } from "../../db/client.ts";
-import { cameras, devices, gates, parkingSpaces, parkingZones, vehicles } from "../../db/schema/index.ts";
+import { cameras, devices, gates, parkingSpaces, parkingZones } from "../../db/schema/index.ts";
 import { deviceGateway } from "../../integrations/devices/gateway.ts";
 import { detectorWireSchema, type DetectorWireEvent } from "../../integrations/ai/detector-ws.ts";
 import { handleRfidScan, normalizePlate, sendLcdMessage, type HandleRfidScanInput } from "./rfid-service.ts";
@@ -9,17 +9,33 @@ import { publishRfidProcess } from "./rfid-events.ts";
 
 type Direction = "ENTRY" | "EXIT";
 export type GateWorkflow = {
-    gateId: string; direction: Direction; plate: string | null; member: boolean;
-    phase: "IDLE" | "WAITING_CARD" | "WAITING_BUTTON" | "AWAITING_PAYMENT" | "PROCESSING" | "SUCCESS" | "ERROR";
-    message: string; freeSlots: number; full: boolean; occurredAt: string;
+    gateId: string;
+    direction: Direction;
+    plate: string | null;
+    member: boolean;
+    phase: "IDLE" | "WAITING_CARD" | "AWAITING_PAYMENT" | "PROCESSING" | "SUCCESS" | "ERROR";
+    payment?: { sessionId: string; feeVnd: number };
+    message: string;
+    freeSlots: number;
+    full: boolean;
+    occurredAt: string;
 };
-// ponytail: live camera context expires after 3s; persist only sessions/evidence, not transient prompts.
-const current = new Map<string, { wire: DetectorWireEvent; state: GateWorkflow; busy: boolean; attemptedAt: number }>();
+const DETECTION_MAX_AGE_MS = 3000;
+type GateContext = {
+    wire: DetectorWireEvent;
+    state: GateWorkflow;
+    busy: boolean;
+    pending?: { uid: string; deviceId?: string; eventId: string };
+};
+const current = new Map<string, GateContext>();
+const isLive = (wire: DetectorWireEvent) => Math.abs(Date.now() - Date.parse(wire.timestamp)) < DETECTION_MAX_AGE_MS;
 const idleSent = new Map<string, string>();
 const keyOf = (gateId: string, direction: Direction) => `${gateId}:${direction}`;
 
 export async function freeSlots(lotId: string, database: DB = db): Promise<number> {
-    const [row] = await database.select({ total: count() }).from(parkingSpaces)
+    const [row] = await database
+        .select({ total: count() })
+        .from(parkingSpaces)
         .innerJoin(parkingZones, eq(parkingSpaces.zoneId, parkingZones.id))
         .where(and(eq(parkingZones.lotId, lotId), eq(parkingSpaces.status, "AVAILABLE")));
     return Number(row?.total ?? 0);
@@ -31,11 +47,21 @@ export async function getGateWorkflow(gateId: string, direction: Direction, data
         throw new TRPCError({ code: "NOT_FOUND", message: "Không tìm thấy cổng đúng hướng" });
     const free = await freeSlots(gate.lotId, database);
     const active = current.get(keyOf(gateId, direction));
-    if (active && (active.busy || Date.now() - Date.parse(active.wire.timestamp) < 3000))
-        return { ...active.state, freeSlots: free, full: free === 0 };
+    if (active && (active.busy || isLive(active.wire))) return { ...active.state, freeSlots: free, full: free === 0 };
     return {
-        gateId, direction, plate: null, member: false, phase: "IDLE", freeSlots: free, full: free === 0,
-        message: free === 0 ? "Xin lỗi, hiện nhà xe đã đầy" : direction === "ENTRY" ? `Lối vào, còn trống ${free} slot` : "Lối ra",
+        gateId,
+        direction,
+        plate: null,
+        member: false,
+        phase: "IDLE",
+        freeSlots: free,
+        full: free === 0,
+        message:
+            direction === "EXIT"
+                ? "Lối ra"
+                : free === 0
+                  ? "Xin lỗi, hiện nhà xe đã đầy"
+                  : `Lối vào, còn trống ${free} slot`,
         occurredAt: new Date().toISOString(),
     };
 }
@@ -55,20 +81,31 @@ export async function refreshIdleDisplays(deviceId?: string): Promise<boolean> {
         )
             continue;
         for (const direction of ["ENTRY", "EXIT"] as const) {
-            const gate = gateList.find((g) => (!device.gateId || device.gateId === g.id) && (g.type === direction || g.type === "BOTH"));
+            const gate = gateList.find(
+                (g) => (!device.gateId || device.gateId === g.id) && (g.type === direction || g.type === "BOTH"),
+            );
             if (!gate) continue;
-            const free = await freeSlots(gate.lotId);
-            const lines = free === 0 ? ["XIN LOI", "NHA XE DA DAY"]
-                : direction === "ENTRY" ? ["LOI VAO", `CON TRONG ${free} SLOT`] : ["LOI RA", "HEN GAP LAI"];
-            const key = `${device.id}:${direction}`, signature = lines.join("|");
+            const free = direction === "ENTRY" ? await freeSlots(gate.lotId) : 0;
+            const lines =
+                direction === "EXIT"
+                    ? ["LOI RA", "HEN GAP LAI"]
+                    : free === 0
+                      ? ["XIN LOI", "NHA XE DA DAY"]
+                      : ["LOI VAO", `CON TRONG ${free} SLOT`];
+            const key = `${device.id}:${direction}`,
+                signature = lines.join("|");
             if (!deviceId && idleSent.get(key) === signature) continue;
             const result = await deviceGateway.requestCommand({
-                deviceId: device.id, capability: "display.show_message", timeoutMs: 5000,
+                deviceId: device.id,
+                capability: "display.show_message",
+                timeoutMs: 5000,
                 payload: { barrier: direction, idle: true, line1: lines[0], line2: lines[1] },
             });
             console.log(`[GATE] idle LCD ${device.id}/${direction}: ${result.status} (${result.message ?? ""})`);
-            if (result.status === "ACCEPTED") { idleSent.set(key, signature); accepted = true; }
-            else idleSent.delete(key);
+            if (result.status === "ACCEPTED") {
+                idleSent.set(key, signature);
+                accepted = true;
+            } else idleSent.delete(key);
         }
     }
     return accepted;
@@ -76,96 +113,165 @@ export async function refreshIdleDisplays(deviceId?: string): Promise<boolean> {
 
 export async function handleGateDetection(input: DetectorWireEvent): Promise<void> {
     const wire = detectorWireSchema.parse(input);
-    if (Math.abs(Date.now() - Date.parse(wire.timestamp)) > 3000) return;
+    if (!isLive(wire)) return;
     const direction: Direction = wire.camera === "entry" ? "ENTRY" : "EXIT";
-    const [camera] = await db.select().from(cameras).where(and(eq(cameras.isActive, true),
-        sql`${cameras.providerCameraId} IN (${`camera-${wire.camera}`}, ${`seed-camera-${wire.camera}`})`)).limit(1);
+    const [camera] = await db
+        .select()
+        .from(cameras)
+        .where(
+            and(
+                eq(cameras.isActive, true),
+                sql`${cameras.providerCameraId} IN (${`camera-${wire.camera}`}, ${`seed-camera-${wire.camera}`})`,
+            ),
+        )
+        .limit(1);
     if (!camera?.gateId) return;
     const [gate] = await db.select().from(gates).where(eq(gates.id, camera.gateId));
     if (!gate?.isActive || (gate.type !== direction && gate.type !== "BOTH")) return;
-    const key = keyOf(gate.id, direction), previous = current.get(key);
-    if (previous?.busy || visitorBusy.has(key)) return;
-    if (previous && normalizePlate(previous.wire.plate) === normalizePlate(wire.plate)
-        && Date.parse(wire.timestamp) - Date.parse(previous.wire.timestamp) < 3000) {
+    const key = keyOf(gate.id, direction),
+        previous = current.get(key);
+    if (previous && Date.parse(wire.timestamp) < Date.parse(previous.wire.timestamp)) return;
+    if (
+        previous &&
+        normalizePlate(previous.wire.plate) === normalizePlate(wire.plate) &&
+        (previous.busy || Date.parse(wire.timestamp) - Date.parse(previous.wire.timestamp) < DETECTION_MAX_AGE_MS)
+    ) {
         previous.wire = wire;
         return;
     }
-    const [vehicle] = await db.select().from(vehicles).where(eq(vehicles.normalizedPlate, normalizePlate(wire.plate))).limit(1);
-    const free = await freeSlots(gate.lotId);
-    const message = vehicle
-        ? `Xe biển số ${wire.plate}, xin vui lòng quẹt thẻ`
-        : `Xe biển số ${wire.plate}, vui lòng bấm nút KHÁCH ${direction === "ENTRY" ? "VÀO (D27)" : "RA (D15)"}`;
-    const context = {
-        wire, busy: false, attemptedAt: Date.now(),
-        state: { gateId: gate.id, direction, plate: wire.plate, member: !!vehicle, phase: (vehicle ? "WAITING_CARD" : "WAITING_BUTTON") as GateWorkflow["phase"],
-            message, freeSlots: free, full: free === 0, occurredAt: wire.timestamp },
+    if (previous?.busy) return;
+    const context: GateContext = {
+        wire,
+        busy: false,
+        state: {
+            gateId: gate.id,
+            direction,
+            plate: wire.plate,
+            member: false,
+            phase: "WAITING_CARD",
+            message: `Xe biển số ${wire.plate}, xin vui lòng quẹt thẻ`,
+            freeSlots: 0,
+            full: false,
+            occurredAt: wire.timestamp,
+        },
     };
     current.set(key, context);
+    const free = await freeSlots(gate.lotId);
+    if (current.get(key) !== context || context.state.phase !== "WAITING_CARD") return;
+    context.state.freeSlots = free;
+    context.state.full = free === 0;
     if (direction === "ENTRY" && free === 0) {
         context.state.phase = "ERROR";
         context.state.message = "Xin lỗi, hiện nhà xe đã đầy";
         await sendLcdMessage(db, undefined, gate.id, "XIN LOI", "NHA XE DA DAY", direction);
         return;
     }
-    await sendLcdMessage(db, undefined, gate.id, wire.plate, vehicle ? "MOI QUET THE" : "MOI BAM NUT", direction);
+    await sendLcdMessage(db, undefined, gate.id, wire.plate, "MOI QUET THE", direction);
 }
 
-async function executeGateScan(input: HandleRfidScanInput) {
-    const key = keyOf(input.gateId!, input.direction!);
-    const context = current.get(key);
-    if (context?.busy) throw new TRPCError({ code: "CONFLICT", message: "Cổng đang xử lý xe trước" });
-    if (context) { context.busy = true; context.state.phase = "PROCESSING"; context.state.message = "Đang kiểm tra thẻ và biển số"; }
+async function executeGateScan(context: GateContext, input: HandleRfidScanInput) {
+    if (context.busy) throw new TRPCError({ code: "CONFLICT", message: "Cổng đang xử lý xe trước" });
+    const previous = context.state;
+    context.busy = true;
+    context.state = { ...previous, phase: "PROCESSING", message: "Đang kiểm tra thẻ và biển số", payment: undefined };
     try {
         const result = await handleRfidScan(input);
-        if (context) { context.state.phase = result.awaitingPayment ? "AWAITING_PAYMENT" : "SUCCESS"; context.state.message = result.message; }
+        const payment =
+            result.awaitingPayment && result.feeVnd !== null
+                ? { sessionId: result.sessionId, feeVnd: result.feeVnd }
+                : undefined;
+        context.pending = payment
+            ? { uid: input.uid, deviceId: input.deviceId, eventId: input.detection.eventId }
+            : undefined;
+        context.state = {
+            ...previous,
+            member: result.member,
+            phase: payment ? "AWAITING_PAYMENT" : "SUCCESS",
+            payment,
+            message: result.message,
+        };
         return result;
     } catch (error) {
         const message = error instanceof Error ? error.message : "Lỗi xử lý cổng";
-        if (context) { context.state.phase = "ERROR"; context.state.message = message; }
-        publishRfidProcess({ gateId: input.gateId!, direction: input.direction!, uid: input.uid,
-            member: context?.state.member ?? false, plate: context?.wire.plate ?? null,
-            feeVnd: null, accepted: false, message, occurredAt: new Date().toISOString() });
-        await sendLcdMessage(db, input.deviceId, input.gateId!, "KHONG THE MO CONG", "KIEM TRA MAN HINH", input.direction);
+        // Keep a valid quotation actionable if a rescan or the barrier command fails.
+        context.state = previous.payment ? previous : { ...previous, phase: "ERROR", message };
+        if (!previous.payment)
+            publishRfidProcess({
+                gateId: input.gateId,
+                direction: input.direction,
+                uid: input.uid,
+                member: false,
+                plate: input.detection.plate,
+                feeVnd: null,
+                accepted: false,
+                message,
+                occurredAt: new Date().toISOString(),
+            });
+        await sendLcdMessage(
+            db,
+            input.deviceId,
+            input.gateId,
+            "KHONG THE MO CONG",
+            "KIEM TRA MAN HINH",
+            input.direction,
+        );
         throw error;
-    } finally { if (context) context.busy = false; }
+    } finally {
+        context.busy = false;
+    }
 }
 
-export async function handleGateRfid(input: HandleRfidScanInput) {
-    const matches = [...current.values()].filter((c) => !c.busy && Date.now() - Date.parse(c.wire.timestamp) < 3000
-        && (!input.direction || c.state.direction === input.direction) && (!input.gateId || c.state.gateId === input.gateId));
-    if (matches.length !== 1)
-        throw new TRPCError({ code: "PRECONDITION_FAILED", message: "Cần đúng một xe trước camera để xác định hướng quẹt thẻ" });
-    const match = matches[0]!;
-    return executeGateScan({ ...input, direction: match.state.direction, gateId: match.state.gateId, detection: match.wire });
-}
-
-const visitorBusy = new Set<string>();
-const visitorLastPress = new Map<string, number>();
-export async function handleVisitorButton(input: {
-    direction: Direction; deviceId?: string; gateId?: string; userId?: string;
-    sessionId?: string; feeVnd?: number;
-}) {
-    const [device] = input.deviceId
-        ? await db.select().from(devices).where(and(eq(devices.id, input.deviceId), eq(devices.isActive, true)))
+export async function handleGateRfid(
+    input: Omit<HandleRfidScanInput, "detection" | "confirmation" | "gateId"> & { gateId?: string; scannedAt?: number },
+) {
+    const { scannedAt = Date.now(), ...scan } = input;
+    const database = scan.dbClient ?? db;
+    const [device] = scan.deviceId
+        ? await database
+              .select()
+              .from(devices)
+              .where(and(eq(devices.id, scan.deviceId), eq(devices.isActive, true)))
+              .limit(1)
         : [];
-    if (input.deviceId && !device)
-        throw new TRPCError({ code: "FORBIDDEN", message: "Thiết bị không hoạt động" });
-    const gateList = await db.select().from(gates).where(eq(gates.isActive, true));
-    const matches = gateList.filter(g => (g.type === input.direction || g.type === "BOTH")
-        && (!input.gateId || input.gateId === g.id) && (!device?.gateId || device.gateId === g.id));
+    if (input.deviceId && !device) throw new TRPCError({ code: "FORBIDDEN", message: "Thiết bị không hoạt động" });
+    const matches = [...current.values()].filter(
+        ({ state, wire }) =>
+            isLive(wire) &&
+            scannedAt + 250 >= Date.parse(state.occurredAt) &&
+            state.direction === scan.direction &&
+            (!scan.gateId || state.gateId === scan.gateId) &&
+            (!device?.gateId || state.gateId === device.gateId),
+    );
     if (matches.length !== 1)
-        throw new TRPCError({ code: "PRECONDITION_FAILED", message: "Cần cấu hình đúng một cổng cho nút khách" });
-    const gate = matches[0]!, key = keyOf(gate.id, input.direction);
-    if (visitorBusy.has(key) || current.get(key)?.busy)
-        throw new TRPCError({ code: "CONFLICT", message: "Cổng đang xử lý, vui lòng chờ" });
-    if (!input.sessionId && Date.now() - (visitorLastPress.get(key) ?? 0) < 2000) return;
-    visitorBusy.add(key);
-    visitorLastPress.set(key, Date.now());
-    try {
-        return await executeGateScan({ uid: "", direction: input.direction, gateId: gate.id,
-            deviceId: input.deviceId, visitorButton: true, userId: input.userId,
-            confirmPayment: !!input.sessionId, expectedSessionId: input.sessionId, expectedFeeVnd: input.feeVnd });
-    } finally { visitorBusy.delete(key); }
+        throw new TRPCError({
+            code: "PRECONDITION_FAILED",
+            message: "Cần nhận diện đúng một biển số ở làn của đầu đọc trước khi quẹt thẻ",
+        });
+    const match = matches[0]!;
+    return executeGateScan(match, { ...scan, gateId: match.state.gateId, detection: match.wire });
+}
+
+export async function confirmExitPayment(input: { gateId: string; sessionId: string; feeVnd: number; userId: string }) {
+    const context = current.get(keyOf(input.gateId, "EXIT"));
+    const payment = context?.state.payment;
+    const pending = context?.pending;
+    if (
+        !context ||
+        !pending ||
+        !isLive(context.wire) ||
+        payment?.sessionId !== input.sessionId ||
+        payment.feeVnd !== input.feeVnd
+    )
+        throw new TRPCError({ code: "CONFLICT", message: "Phiên chờ thanh toán đã thay đổi; vui lòng quẹt lại thẻ" });
+    return executeGateScan(context, {
+        direction: "EXIT",
+        gateId: input.gateId,
+        uid: pending.uid,
+        deviceId: pending.deviceId,
+        userId: input.userId,
+        detection: context.wire,
+        confirmation: { sessionId: input.sessionId, feeVnd: input.feeVnd, eventId: pending.eventId },
+    });
 }
 
 export function startGateDisplays(): () => void {
@@ -173,8 +279,11 @@ export function startGateDisplays(): () => void {
     const tick = () => {
         if (busy) return;
         busy = true;
-        void refreshIdleDisplays().catch((error) => console.error("[GATE] idle display failed:", error))
-            .finally(() => { busy = false; });
+        void refreshIdleDisplays()
+            .catch((error) => console.error("[GATE] idle display failed:", error))
+            .finally(() => {
+                busy = false;
+            });
     };
     tick();
     const timer = setInterval(tick, 2000);

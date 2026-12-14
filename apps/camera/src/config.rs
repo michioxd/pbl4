@@ -48,6 +48,28 @@ pub struct Credentials {
     pub device: Option<String>,
 }
 
+impl Credentials {
+    pub(super) fn network_source(&self) -> Result<url::Url, Error> {
+        let source = url::Url::parse(&self.source_url)
+            .map_err(|_| Error::Config("camera source_url must be a valid HTTP(S) or RTSP URL"))?;
+        if source.host_str().is_none_or(str::is_empty)
+            || !matches!(source.scheme(), "http" | "https" | "rtsp")
+        {
+            return Err(Error::Config(
+                "camera source_url must be an HTTP(S) or RTSP URL with a host",
+            ));
+        }
+        if source.scheme() != "rtsp"
+            && (!source.username().is_empty() || source.password().is_some())
+        {
+            return Err(Error::Config(
+                "HTTP(S) camera source_url must not contain credentials",
+            ));
+        }
+        Ok(source)
+    }
+}
+
 #[derive(Clone, Copy, Default, Deserialize, PartialEq, Eq)]
 #[serde(rename_all = "lowercase")]
 pub enum CameraMode {
@@ -154,16 +176,7 @@ impl Config {
                 }
                 continue;
             }
-            let source = url::Url::parse(&tokens.source_url)
-                .map_err(|_| Error::Config("camera source_url must be a valid HTTP URL"))?;
-            if !matches!(source.scheme(), "http" | "https")
-                || source.username() != ""
-                || source.password().is_some()
-            {
-                return Err(Error::Config(
-                    "camera source_url must be an HTTP URL without credentials",
-                ));
-            }
+            tokens.network_source()?;
         }
         Ok(())
     }
@@ -190,6 +203,30 @@ mod tests {
         config.cameras.get_mut("camera-entry").unwrap().source_url =
             "http://192.168.1.102:81/stream".into();
         assert!(config.validate().is_ok());
+    }
+
+    #[test]
+    fn validates_rtsp_sources_with_optional_credentials() {
+        let mut relay = relay();
+        let config = &mut std::sync::Arc::get_mut(&mut relay).unwrap().config;
+        for source_url in [
+            "rtsp://192.0.2.10:554/stream",
+            "rtsp://user:p%40ss@192.0.2.10:554/stream",
+        ] {
+            config.cameras.get_mut("camera-entry").unwrap().source_url = source_url.into();
+            assert!(config.validate().is_ok());
+        }
+        for source_url in [
+            "rtsp:/stream",
+            "rtsp:///stream",
+            "file:///stream",
+            "https://user:secret@192.0.2.10/stream",
+        ] {
+            config.cameras.get_mut("camera-entry").unwrap().source_url = source_url.into();
+            let error = config.validate().unwrap_err().to_string();
+            assert!(!error.contains(source_url));
+            assert!(!error.contains("secret"));
+        }
     }
 
     #[test]

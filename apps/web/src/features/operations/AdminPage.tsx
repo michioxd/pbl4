@@ -20,7 +20,7 @@ import { api, refresh } from "../../services/api";
 import { DataTable, Page, QueryState } from "../../shared/ui";
 import { dateTime, labels } from "../../shared/format";
 
-type Role = "ADMIN" | "OPERATOR" | "VIEWER";
+type Role = "ADMIN" | "OPERATOR" | "VIEWER" | "CUSTOMER";
 export function AdminPage({ canWrite }: { canWrite: boolean }) {
     const [search, setSearch] = useState(""),
         [page, setPage] = useState(1),
@@ -183,7 +183,10 @@ export function AdminPage({ canWrite }: { canWrite: boolean }) {
                                 value={role}
                                 onChange={(e) => setRole(e.target.value as Role)}
                             >
-                                {(["ADMIN", "OPERATOR", "VIEWER"] as const).map((v) => (
+                                {(role === "CUSTOMER"
+                                    ? (["CUSTOMER"] as const)
+                                    : (["ADMIN", "OPERATOR", "VIEWER"] as const)
+                                ).map((v) => (
                                     <MenuItem key={v} value={v}>
                                         {labels[v]}
                                     </MenuItem>

@@ -2,10 +2,24 @@ export const money = (value: number) =>
     new Intl.NumberFormat("vi-VN", { style: "currency", currency: "VND", maximumFractionDigits: 0 }).format(value);
 export const dateTime = (value: string | Date | null | undefined) =>
     value ? new Date(value).toLocaleString("vi-VN", { timeZone: "Asia/Ho_Chi_Minh" }) : "—";
+/** Validation failures carry raw JSON in `message`; show the first readable reason instead. */
+export function errorMessage(error: Error): string {
+    const zodError = (
+        error as { data?: { zodError?: { formErrors?: string[]; fieldErrors?: Record<string, string[]> } | null } }
+    ).data?.zodError;
+    const first = zodError?.formErrors?.[0] ?? Object.values(zodError?.fieldErrors ?? {}).flat()[0];
+    return first ?? error.message;
+}
 export const labels: Record<string, string> = {
-    UNPAID: "Chưa thanh toán", SESSION_MANUAL_EXIT: "Xác nhận xe ra thủ công",
-    "parking.zone.add": "Thêm khu vực", "parking.zone.update": "Cập nhật khu vực", "parking.zone.remove": "Xóa khu vực", parking_zone: "Khu vực đỗ xe",
-    "parking.space.add": "Thêm chỗ đỗ", "parking.space.remove": "Xóa chỗ đỗ", parking_space: "Chỗ đỗ",
+    UNPAID: "Chưa thanh toán",
+    SESSION_MANUAL_EXIT: "Xác nhận xe ra thủ công",
+    "parking.zone.add": "Thêm khu vực",
+    "parking.zone.update": "Cập nhật khu vực",
+    "parking.zone.remove": "Xóa khu vực",
+    parking_zone: "Khu vực đỗ xe",
+    "parking.space.add": "Thêm chỗ đỗ",
+    "parking.space.remove": "Xóa chỗ đỗ",
+    parking_space: "Chỗ đỗ",
     user: "Người dùng",
     vehicle: "Xe",
     parking_session: "Phiên đỗ xe",
@@ -20,6 +34,10 @@ export const labels: Record<string, string> = {
     SESSION_PAID: "Ghi nhận thanh toán",
     SESSION_COMPLETED: "Hoàn tất phiên đỗ",
     "auth.login": "Đăng nhập",
+    "auth.register": "Khách đăng ký tài khoản",
+    "customer.vehicle.add": "Khách thêm xe",
+    "customer.vehicle.update": "Khách cập nhật xe",
+    "customer.vehicle.remove": "Khách xóa xe",
     "device.command": "Gửi lệnh thiết bị",
     "detection.verify": "Xác minh nhận diện",
     "vehicle.create": "Thêm xe",
@@ -44,6 +62,7 @@ export const labels: Record<string, string> = {
     ADMIN: "Quản trị viên",
     OPERATOR: "Nhân viên",
     VIEWER: "Người xem",
+    CUSTOMER: "Khách hàng",
     CAR: "Ô tô",
     MOTORBIKE: "Xe máy",
     TRUCK: "Xe tải",
@@ -74,6 +93,12 @@ export const labels: Record<string, string> = {
     offline: "Ngoại tuyến",
     unknown: "Chưa xác định",
     SIMULATED: "Mô phỏng",
+    WALLET: "Ví khách hàng",
+    TOPUP: "Nạp tiền",
+    CHARGE: "Trừ phí gửi xe",
+    REFUND: "Hoàn tiền",
+    "customer.wallet.topup": "Khách nạp tiền vào ví",
+    wallet_transaction: "Giao dịch ví",
     mock: "Mô phỏng",
     not_configured: "Chưa cấu hình",
     ENTRY: "Lối vào",

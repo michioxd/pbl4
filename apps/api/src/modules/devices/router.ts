@@ -1,7 +1,7 @@
 import { z } from "zod";
 import { eq, ilike, count, desc, and } from "drizzle-orm";
 import { TRPCError } from "@trpc/server";
-import { router, protectedProcedure, operatorProcedure } from "../../trpc/trpc.ts";
+import { router, staffProcedure, operatorProcedure } from "../../trpc/trpc.ts";
 import { devices, deviceCommands, deviceEvents } from "../../db/schema/index.ts";
 import { deviceGateway, deviceCapabilitySchema } from "../../integrations/devices/gateway.ts";
 import { audit } from "../audit.ts";
@@ -15,7 +15,7 @@ const reportedSlotSchema = z.object({
 });
 
 export const devicesRouter = router({
-    onUpdate: protectedProcedure.subscription(async function* ({ signal }) {
+    onUpdate: staffProcedure.subscription(async function* ({ signal }) {
         const abortSignal = signal ?? new AbortController().signal;
         const queue: DeviceRealtimeUpdate[] = [];
         let wake: (() => void) | undefined;
@@ -38,7 +38,7 @@ export const devicesRouter = router({
             unsubscribe();
         }
     }),
-    list: protectedProcedure
+    list: staffProcedure
         .input(
             z.object({
                 search: z.string().max(128).optional(),
@@ -64,15 +64,14 @@ export const devicesRouter = router({
             return {
                 items: items.map((device) => ({
                     ...device,
-                    reportedSlots: z
-                        .object({ slots: z.array(reportedSlotSchema) })
-                        .safeParse(device.metadata).data?.slots ?? [],
+                    reportedSlots:
+                        z.object({ slots: z.array(reportedSlotSchema) }).safeParse(device.metadata).data?.slots ?? [],
                 })),
                 total: Number(totals[0]?.total ?? 0),
                 mode: config.integrationMode,
             };
         }),
-    history: protectedProcedure
+    history: staffProcedure
         .input(z.object({ deviceId: z.string().uuid(), page: z.number().int().positive().default(1) }))
         .query(async ({ ctx, input }) => {
             const [commands, events] = await Promise.all([
@@ -135,7 +134,12 @@ export const devicesRouter = router({
             await ctx.db.transaction(async (tx) => {
                 await tx
                     .update(deviceCommands)
-                    .set({ status, sentAt: new Date(), completedAt: new Date(), result: { ...result, mode: config.integrationMode } })
+                    .set({
+                        status,
+                        sentAt: new Date(),
+                        completedAt: new Date(),
+                        result: { ...result, mode: config.integrationMode },
+                    })
                     .where(eq(deviceCommands.id, id));
                 await tx.insert(deviceEvents).values({
                     deviceId: device.id,

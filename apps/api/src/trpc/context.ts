@@ -13,13 +13,14 @@ export interface AuthUser {
     id: string;
     username: string;
     fullName: string;
-    role: "ADMIN" | "OPERATOR" | "VIEWER";
+    role: "ADMIN" | "OPERATOR" | "VIEWER" | "CUSTOMER";
 }
 
 export interface Context {
     db: typeof db;
     user: AuthUser | null;
     sessionHash: string | null;
+    clientIp?: string;
     req: Request;
     resHeaders: Headers;
 }
@@ -82,7 +83,7 @@ export async function createExpressContext({ req }: CreateExpressContextOptions)
         if (typeof value === "string") headers.set(key, value);
         else if (Array.isArray(value)) headers.set(key, value.join(", "));
     }
-    return createContext({
+    const context = await createContext({
         req: new Request(`${req.protocol}://${req.get("host")}${req.originalUrl}`, {
             method: req.method,
             headers,
@@ -90,4 +91,6 @@ export async function createExpressContext({ req }: CreateExpressContextOptions)
         resHeaders: new Headers(),
         info: {} as FetchCreateContextFnOptions["info"],
     });
+    // The socket address, never X-Forwarded-For: clients can forge that header without a trusted proxy.
+    return { ...context, clientIp: req.socket.remoteAddress };
 }

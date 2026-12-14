@@ -12,7 +12,7 @@ pub async fn run(config: config::Config) -> Result<(), error::Error> {
     let listener = tokio::net::TcpListener::bind(config.listen).await?;
     tracing::info!(address = %listener.local_addr()?, "relay listening");
     let relay = relay::Relay::new(config);
-    start_camera_producers(&relay);
+    start_camera_producers(&relay)?;
     let shutdown = relay.shutdown.clone();
     axum::serve(listener, routes::router(relay))
         .with_graceful_shutdown(async move {
@@ -39,21 +39,16 @@ pub async fn run(config: config::Config) -> Result<(), error::Error> {
     Ok(())
 }
 
-fn start_camera_producers(relay: &std::sync::Arc<relay::Relay>) {
+fn start_camera_producers(relay: &std::sync::Arc<relay::Relay>) -> Result<(), error::Error> {
     for (id, credentials) in &relay.config.cameras {
-        if credentials.mode != config::CameraMode::Demo
-            && credentials.mode != config::CameraMode::Esp32
-        {
-            continue;
-        }
+        let source = match credentials.mode {
+            config::CameraMode::Demo => None,
+            config::CameraMode::Esp32 => Some(credentials.network_source()?),
+        };
         let id = id.clone();
         let relay = relay.clone();
-        let mode = credentials.mode.clone();
-        let device = credentials
-            .device
-            .clone()
-            .unwrap_or_else(|| "HD Webcam".to_string());
         tokio::spawn(async move {
+            let credentials = &relay.config.cameras[&id];
             let mut shutdown = relay.shutdown.subscribe();
             let (online, online_rx) = tokio::sync::watch::channel(false);
             let dummy = tokio::process::Command::new("ffmpeg")
@@ -96,27 +91,36 @@ fn start_camera_producers(relay: &std::sync::Arc<relay::Relay>) {
                 }
                 let mut command = tokio::process::Command::new("ffmpeg");
                 command.args(["-hide_banner", "-loglevel", "error"]);
-                if mode == config::CameraMode::Demo {
-                    command.args(["-f", "dshow", "-i"]);
-                    command.arg(format!("video={device}"));
-                } else {
-                    // Bound probing so a complete JPEG does not wait for another capture.
-                    command.args([
-                        "-rw_timeout", "5000000", "-f", "mpjpeg",
-                        "-analyzeduration", "0", "-probesize", "32", "-fpsprobesize", "0", "-i",
-                    ]);
-                    command.arg(&relay.config.cameras[&id].source_url);
-                }
-                if mode == config::CameraMode::Demo {
-                    command.args(["-an", "-vf", "fps=10", "-c:v", "mjpeg"]);
-                } else {
-                    // Preserve the source JPEG bytes and resolution; never decode or re-encode.
-                    command.args(["-an", "-c:v", "copy"]);
+                match &source {
+                    None => {
+                        let device = credentials.device.as_deref().unwrap_or("HD Webcam");
+                        command.args(["-f", "dshow", "-i"]);
+                        command.arg(format!("video={device}"));
+                        command.args(["-vf", "fps=10", "-c:v", "mjpeg"]);
+                    }
+                    Some(url) if url.scheme() == "rtsp" => {
+                        // FFmpeg errors can include the full URL and its credentials.
+                        command.stderr(std::process::Stdio::null());
+                        command.args([
+                            "-f", "rtsp", "-rtsp_transport", "tcp", "-allowed_media_types", "video",
+                            "-timeout", "5000000", "-i",
+                        ]);
+                        command.arg(url.as_str());
+                        command.args(["-vf", &format!("fps={}", relay.config.max_fps), "-c:v", "mjpeg"]);
+                    }
+                    Some(_) => {
+                        // Preserve the source JPEG and don't wait for a second capture during probing.
+                        command.args([
+                            "-rw_timeout", "5000000", "-f", "mpjpeg", "-analyzeduration", "0",
+                            "-probesize", "32", "-fpsprobesize", "0", "-i",
+                        ]);
+                        command.arg(&credentials.source_url);
+                        command.args(["-c:v", "copy"]);
+                    }
                 }
                 let mut child = match command
-                    .args(["-map", "0:v:0", "-flush_packets", "1", "-f", "data", "pipe:1"])
+                    .args(["-an", "-map", "0:v:0", "-flush_packets", "1", "-f", "data", "pipe:1"])
                     .stdout(std::process::Stdio::piped())
-                    .stderr(std::process::Stdio::inherit())
                     .kill_on_drop(true)
                     .spawn()
                 {
@@ -133,7 +137,7 @@ fn start_camera_producers(relay: &std::sync::Arc<relay::Relay>) {
                 };
                 let mut buffer = Vec::new();
                 let mut chunk = [0u8; 32 * 1024];
-                // Allow HTTP setup and probing before applying the live-frame watchdog.
+                // Give source setup more time than the interval between live JPEGs.
                 let mut frame_deadline =
                     tokio::time::Instant::now() + std::time::Duration::from_secs(15);
                 let mut stop_reason = "source closed stdout";
@@ -204,6 +208,7 @@ fn start_camera_producers(relay: &std::sync::Arc<relay::Relay>) {
             }
         });
     }
+    Ok(())
 }
 
 async fn publish_dummy(

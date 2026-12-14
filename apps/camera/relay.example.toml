@@ -20,3 +20,5 @@ ai_token = "REPLACE_WITH_RANDOM_AI_TOKEN"
 live_token = "REPLACE_WITH_RANDOM_LIVE_TOKEN"
 mode = "source_url"
 source_url = "http://192.168.137.233:81/stream"
+# Or use an RTSP source (video over TCP):
+# source_url = "rtsp://192.168.137.233:554/stream"

@@ -116,7 +116,8 @@ export function CameraPreview({
                     new DataView(data).getUint32(0) !== 0x4a505231 ||
                     bytes[4] !== 1 ||
                     new DataView(data).getUint32(24) !== data.byteLength - 28
-                ) return;
+                )
+                    return;
                 decoding = true;
                 try {
                     const bitmap = await createImageBitmap(new Blob([data.slice(28)], { type: "image/jpeg" }));
@@ -164,16 +165,41 @@ export function CameraPreview({
 
     return (
         <Stack spacing={1}>
-            <Box ref={containerRef} sx={{ position: "relative", aspectRatio: "16 / 9", bgcolor: "common.black", overflow: "hidden" }}>
-                <canvas ref={canvasRef} role="img" aria-label="Video giám sát cổng" style={{ display: "block", width: "100%", height: "100%" }} />
+            <Box
+                ref={containerRef}
+                sx={{ position: "relative", aspectRatio: "16 / 9", bgcolor: "common.black", overflow: "hidden" }}
+            >
+                <canvas
+                    ref={canvasRef}
+                    role="img"
+                    aria-label="Video giám sát cổng"
+                    style={{ display: "block", width: "100%", height: "100%" }}
+                />
                 {!streamUrl && (
-                    <Box sx={{ position: "absolute", inset: 0, display: "grid", placeItems: "center", p: 3, color: "common.white", pointerEvents: "none" }}>
+                    <Box
+                        sx={{
+                            position: "absolute",
+                            inset: 0,
+                            display: "grid",
+                            placeItems: "center",
+                            p: 3,
+                            color: "common.white",
+                            pointerEvents: "none",
+                        }}
+                    >
                         <Typography sx={{ textAlign: "center" }}>{message}</Typography>
                     </Box>
                 )}
             </Box>
             {playbackError && (
-                <Alert severity="warning" action={<Button color="inherit" onClick={() => setRetryNonce((value) => value + 1)}>Phát lại</Button>}>
+                <Alert
+                    severity="warning"
+                    action={
+                        <Button color="inherit" onClick={() => setRetryNonce((value) => value + 1)}>
+                            Phát lại
+                        </Button>
+                    }
+                >
                     Không thể phát video camera.
                 </Alert>
             )}

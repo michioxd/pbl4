@@ -3,7 +3,7 @@ import { useMutation, useQuery } from "@tanstack/react-query";
 import { Alert, Box, Button, Chip, Grid, MenuItem, Stack, TextField, Typography } from "@mui/material";
 import { api, realtimeApi, refresh } from "../../services/api";
 import { Panel, QueryState, Status } from "../../shared/ui";
-import { dateTime } from "../../shared/format";
+import { dateTime, money } from "../../shared/format";
 import { CameraPreview } from "./CameraPreview";
 import { PlateCrop } from "./PlateCrop";
 
@@ -12,10 +12,12 @@ export function GateCameraPanel({
     title,
     direction,
     gates,
+    canWrite,
 }: {
     title?: string;
     direction: "ENTRY" | "EXIT";
     gates: Gate[];
+    canWrite: boolean;
 }) {
     const [gateChoice, setGateChoice] = useState("");
     const [cameraChoice, setCameraChoice] = useState("");
@@ -28,24 +30,18 @@ export function GateCameraPanel({
         refetchInterval: 1000,
         staleTime: 0,
     });
-    const visitorRequest = useMutation({
-        mutationFn: () => api.gates.visitorRequest.mutate({ gateId: gate!.id, direction }),
-        onSuccess: () => {
-            void workflow.refetch();
-            void refresh();
-        },
-    });
+    const gateWorkflow =
+        workflow.isSuccess &&
+        workflow.isFetchedAfterMount &&
+        workflow.data.gateId === gate?.id &&
+        workflow.data.direction === direction
+            ? workflow.data
+            : undefined;
+    const cashPayment = direction === "EXIT" ? gateWorkflow?.payment : undefined;
     const confirmPayment = useMutation({
-        mutationFn: () =>
-            api.gates.confirmVisitorPayment.mutate({
-                gateId: gate!.id,
-                sessionId: rfidStatus!.sessionId!,
-                feeVnd: rfidStatus!.feeVnd!,
-            }),
-        onSuccess: () => {
-            void workflow.refetch();
-            void refresh();
-        },
+        mutationFn: (input: { gateId: string; sessionId: string; feeVnd: number }) =>
+            api.gates.confirmExitPayment.mutate(input),
+        onSettled: () => refresh(),
     });
     const cameras = useQuery({
         queryKey: ["gate-cameras", gate?.id],
@@ -69,7 +65,8 @@ export function GateCameraPanel({
     } | null>(null);
     const [now, setNow] = useState(() => Date.now());
     const [previewError, setPreviewError] = useState(false);
-    const [rfidStatus, setRfidStatus] = useState<{
+    const [latestRfidStatus, setRfidStatus] = useState<{
+        gateId: string;
         direction: "ENTRY" | "EXIT";
         uid: string;
         member: boolean;
@@ -135,6 +132,15 @@ export function GateCameraPanel({
         preview?.cameraId === cameraId && Number.isFinite(previewAge) && previewAge >= -1000 && previewAge < 3000
             ? preview
             : null;
+    const rfidStatus =
+        latestRfidStatus &&
+        latestRfidStatus.gateId === gate?.id &&
+        latestRfidStatus.direction === direction &&
+        (latestRfidStatus.awaitingPayment
+            ? cashPayment && cashPayment.sessionId === latestRfidStatus.sessionId
+            : !cashPayment && now - Date.parse(latestRfidStatus.occurredAt) < 15_000)
+            ? latestRfidStatus
+            : null;
     return (
         <Panel>
             <Stack spacing={2}>
@@ -190,33 +196,17 @@ export function GateCameraPanel({
                     </>
                 )}
                 {gate && <QueryState pending={workflow.isPending} error={workflow.error} retry={workflow.refetch} />}
-                {gate && (
-                    <Button
-                        variant="outlined"
-                        disabled={
-                            !gate.isActive ||
-                            visitorRequest.isPending ||
-                            confirmPayment.isPending ||
-                            workflow.data?.phase === "PROCESSING"
-                        }
-                        onClick={() => visitorRequest.mutate()}
-                    >
-                        {visitorRequest.isPending
-                            ? "Đang kiểm tra xe…"
-                            : `Khách ${direction === "ENTRY" ? "vào" : "ra"}`}
-                    </Button>
+                {confirmPayment.error && confirmPayment.variables?.gateId === gate?.id && (
+                    <Alert severity="error">{confirmPayment.error.message}</Alert>
                 )}
-                {(visitorRequest.error || confirmPayment.error) && (
-                    <Alert severity="error">{(visitorRequest.error ?? confirmPayment.error)?.message}</Alert>
-                )}
-                {workflow.data && (
+                {gateWorkflow && (
                     <Alert
                         severity={
-                            workflow.data.phase === "ERROR"
+                            gateWorkflow.phase === "ERROR"
                                 ? "error"
-                                : workflow.data.phase === "SUCCESS"
+                                : gateWorkflow.phase === "SUCCESS"
                                   ? "success"
-                                  : workflow.data.full && direction === "ENTRY"
+                                  : cashPayment || (gateWorkflow.full && direction === "ENTRY")
                                     ? "warning"
                                     : "info"
                         }
@@ -224,21 +214,56 @@ export function GateCameraPanel({
                         aria-live="polite"
                     >
                         <Stack spacing={0.5}>
-                            <Typography variant="body2">{workflow.data.message}</Typography>
-                            {workflow.data.plate && (
+                            <Typography variant="body2">
+                                {cashPayment
+                                    ? gateWorkflow.member
+                                        ? "Số dư ví không đủ — chờ thu tiền mặt."
+                                        : "Vé lượt — chờ thu tiền mặt."
+                                    : gateWorkflow.message}
+                            </Typography>
+                            {gateWorkflow.plate && (
                                 <Typography variant="body2">
-                                    Biển số: <strong>{workflow.data.plate}</strong> —{" "}
-                                    {workflow.data.member ? "Xe đã đăng ký" : "Vé lượt"}
+                                    Biển số: <strong>{gateWorkflow.plate}</strong> —{" "}
+                                    {gateWorkflow.member ? "Xe đã đăng ký" : "Vé lượt"}
                                 </Typography>
                             )}
-                            {workflow.data.phase === "PROCESSING" && (
+                            {cashPayment && (
+                                <Typography variant="body2">
+                                    Cần thu: <strong>{money(cashPayment.feeVnd)}</strong>
+                                    {rfidStatus?.durationMinutes != null && (
+                                        <span> ({rfidStatus.durationMinutes} phút)</span>
+                                    )}
+                                </Typography>
+                            )}
+                            {gateWorkflow.phase === "PROCESSING" && (
                                 <Typography variant="caption">Đang xác minh và chờ thiết bị phản hồi…</Typography>
                             )}
-                            {direction === "ENTRY" && workflow.data.phase !== "IDLE" && (
-                                <Typography variant="caption">Còn trống {workflow.data.freeSlots} chỗ đỗ</Typography>
+                            {direction === "ENTRY" && gateWorkflow.phase !== "IDLE" && (
+                                <Typography variant="caption">Còn trống {gateWorkflow.freeSlots} chỗ đỗ</Typography>
                             )}
                         </Stack>
                     </Alert>
+                )}
+                {gate && cashPayment && canWrite && (
+                    <Button
+                        variant="contained"
+                        disabled={!gate.isActive || confirmPayment.isPending}
+                        onClick={() => {
+                            const plate = gateWorkflow?.plate;
+                            if (
+                                window.confirm(
+                                    `Xác nhận đã thu ${money(cashPayment.feeVnd)}${plate ? ` cho xe ${plate}` : ""}?`,
+                                )
+                            )
+                                confirmPayment.mutate({
+                                    gateId: gate.id,
+                                    sessionId: cashPayment.sessionId,
+                                    feeVnd: cashPayment.feeVnd,
+                                });
+                        }}
+                    >
+                        {confirmPayment.isPending ? "Đang kiểm tra và mở cổng…" : "Đã thu tiền — mở cổng ra"}
+                    </Button>
                 )}
                 <CameraPreview
                     key={camera?.id ?? direction}
@@ -270,7 +295,7 @@ export function GateCameraPanel({
                         borderRadius: 1,
                     }}
                 >
-                    {rfidStatus && (rfidStatus.awaitingPayment || now - Date.parse(rfidStatus.occurredAt) < 15_000) ? (
+                    {rfidStatus ? (
                         <Alert
                             severity={
                                 rfidStatus.awaitingPayment ? "warning" : rfidStatus.accepted ? "success" : "error"
@@ -308,13 +333,18 @@ export function GateCameraPanel({
                                                   ? "ĐÃ XÁC NHẬN"
                                                   : "TỪ CHỐI"
                                         }
-                                        color={rfidStatus.accepted ? "success" : "error"}
+                                        color={
+                                            rfidStatus.awaitingPayment
+                                                ? "warning"
+                                                : rfidStatus.accepted
+                                                  ? "success"
+                                                  : "error"
+                                        }
                                     />
                                 </Stack>
 
                                 <Typography variant="body2">
-                                    Thẻ / yêu cầu:{" "}
-                                    <strong>{rfidStatus.uid || "Nút khách vãng lai — đối chiếu biển số"}</strong>
+                                    Thẻ RFID: <strong>{rfidStatus.uid || "Không ghi nhận"}</strong>
                                 </Typography>
 
                                 {rfidStatus.direction === "EXIT" ? (
@@ -358,7 +388,13 @@ export function GateCameraPanel({
                                                 </Typography>
                                                 <Typography
                                                     variant="body2"
-                                                    color={rfidStatus.accepted ? "success.main" : "error.main"}
+                                                    color={
+                                                        rfidStatus.awaitingPayment
+                                                            ? "warning.main"
+                                                            : rfidStatus.accepted
+                                                              ? "success.main"
+                                                              : "error.main"
+                                                    }
                                                 >
                                                     {rfidStatus.plate ?? "Không phát hiện"}
                                                 </Typography>
@@ -371,15 +407,11 @@ export function GateCameraPanel({
                                     </Typography>
                                 )}
 
-                                {rfidStatus.direction === "EXIT" && (
+                                {rfidStatus.direction === "EXIT" && !rfidStatus.awaitingPayment && (
                                     <Typography variant="body2">
                                         Phí gửi xe:{" "}
                                         <strong>
-                                            {rfidStatus.member
-                                                ? "0 VND (Miễn phí thành viên)"
-                                                : rfidStatus.feeVnd !== null
-                                                  ? `${rfidStatus.feeVnd.toLocaleString("vi-VN")} VND`
-                                                  : "Chưa tính"}
+                                            {rfidStatus.feeVnd === null ? "Chưa tính" : money(rfidStatus.feeVnd)}
                                         </strong>
                                         {rfidStatus.durationMinutes !== null &&
                                             rfidStatus.durationMinutes !== undefined && (
@@ -388,24 +420,8 @@ export function GateCameraPanel({
                                     </Typography>
                                 )}
 
-                                <Typography variant="body2">{rfidStatus.message}</Typography>
-                                {rfidStatus.awaitingPayment && rfidStatus.sessionId && rfidStatus.feeVnd !== null && (
-                                    <Button
-                                        variant="contained"
-                                        disabled={confirmPayment.isPending}
-                                        onClick={() => {
-                                            if (
-                                                window.confirm(
-                                                    `Xác nhận đã thu ${rfidStatus.feeVnd!.toLocaleString("vi-VN")} VND cho xe ${rfidStatus.plate}?`,
-                                                )
-                                            )
-                                                confirmPayment.mutate();
-                                        }}
-                                    >
-                                        {confirmPayment.isPending
-                                            ? "Đang kiểm tra và mở cổng…"
-                                            : "Đã thu tiền — mở cổng ra"}
-                                    </Button>
+                                {!rfidStatus.awaitingPayment && (
+                                    <Typography variant="body2">{rfidStatus.message}</Typography>
                                 )}
                                 {rfidStatus.snapshotUrl && (
                                     <Grid container spacing={1}>
@@ -440,10 +456,16 @@ export function GateCameraPanel({
                             sx={{ height: "100%", p: 2, boxSizing: "border-box", justifyContent: "center" }}
                         >
                             <Typography variant="subtitle2" color="text.secondary" align="center">
-                                Chờ kết quả xe {direction === "ENTRY" ? "vào" : "ra"}
+                                {cashPayment
+                                    ? "Chưa có ảnh đối chiếu trực tiếp"
+                                    : `Chờ kết quả xe ${direction === "ENTRY" ? "vào" : "ra"}`}
                             </Typography>
                             <Typography variant="body2" color="text.secondary" align="center">
-                                Quẹt thẻ thành viên hoặc bấm nút khách vãng lai.
+                                {cashPayment
+                                    ? "Xem phí cần thu ở trạng thái cổng phía trên."
+                                    : direction === "ENTRY"
+                                      ? "Khi xe đã được nhận diện, quẹt thẻ RFID để vào bãi."
+                                      : "Khi xe đã được nhận diện, quẹt lại thẻ RFID đã dùng lúc vào."}
                             </Typography>
                             <Grid container spacing={1}>
                                 {(direction === "EXIT"

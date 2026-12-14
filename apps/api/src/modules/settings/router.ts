@@ -1,12 +1,12 @@
 import { z } from "zod";
 import { eq } from "drizzle-orm";
-import { router, protectedProcedure, adminProcedure } from "../../trpc/trpc.ts";
+import { router, staffProcedure, adminProcedure } from "../../trpc/trpc.ts";
 import { systemSettings } from "../../db/schema/index.ts";
 
 import { audit } from "../audit.ts";
 
 export const settingsRouter = router({
-    get: protectedProcedure.input(z.object({ key: z.literal("preferences") })).query(async ({ ctx, input }) => {
+    get: staffProcedure.input(z.object({ key: z.literal("preferences") })).query(async ({ ctx, input }) => {
         const [row] = await ctx.db.select().from(systemSettings).where(eq(systemSettings.key, input.key)).limit(1);
         return row ?? null;
     }),

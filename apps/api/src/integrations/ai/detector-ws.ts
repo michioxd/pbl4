@@ -65,7 +65,8 @@ export class DetectorWsConsumer {
     private connect(): void {
         if (!this.running) return;
         log("info", "Connecting to %s", this.url);
-        const socket = new WebSocket(this.url, { maxPayload: 16 * 1024 });
+        // A valid frame may include the detector's base64 JPEG crop in addition to the metadata.
+        const socket = new WebSocket(this.url, { maxPayload: 512 * 1024 });
         this.socket = socket;
         socket.on("open", () => log("info", "Connected to detector"));
         socket.on("message", (data, isBinary) => {
