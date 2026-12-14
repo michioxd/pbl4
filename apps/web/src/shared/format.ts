@@ -4,14 +4,22 @@ export const dateTime = (value: string | Date | null | undefined) =>
     value ? new Date(value).toLocaleString("vi-VN", { timeZone: "Asia/Ho_Chi_Minh" }) : "—";
 /** Validation failures carry raw JSON in `message`; show the first readable reason instead. */
 export function errorMessage(error: Error): string {
-    const zodError = (error as { data?: { zodError?: { formErrors?: string[]; fieldErrors?: Record<string, string[]> } | null } }).data?.zodError;
+    const zodError = (
+        error as { data?: { zodError?: { formErrors?: string[]; fieldErrors?: Record<string, string[]> } | null } }
+    ).data?.zodError;
     const first = zodError?.formErrors?.[0] ?? Object.values(zodError?.fieldErrors ?? {}).flat()[0];
     return first ?? error.message;
 }
 export const labels: Record<string, string> = {
-    UNPAID: "Chưa thanh toán", SESSION_MANUAL_EXIT: "Xác nhận xe ra thủ công",
-    "parking.zone.add": "Thêm khu vực", "parking.zone.update": "Cập nhật khu vực", "parking.zone.remove": "Xóa khu vực", parking_zone: "Khu vực đỗ xe",
-    "parking.space.add": "Thêm chỗ đỗ", "parking.space.remove": "Xóa chỗ đỗ", parking_space: "Chỗ đỗ",
+    UNPAID: "Chưa thanh toán",
+    SESSION_MANUAL_EXIT: "Xác nhận xe ra thủ công",
+    "parking.zone.add": "Thêm khu vực",
+    "parking.zone.update": "Cập nhật khu vực",
+    "parking.zone.remove": "Xóa khu vực",
+    parking_zone: "Khu vực đỗ xe",
+    "parking.space.add": "Thêm chỗ đỗ",
+    "parking.space.remove": "Xóa chỗ đỗ",
+    parking_space: "Chỗ đỗ",
     user: "Người dùng",
     vehicle: "Xe",
     parking_session: "Phiên đỗ xe",

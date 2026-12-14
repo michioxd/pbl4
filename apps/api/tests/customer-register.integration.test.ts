@@ -73,7 +73,13 @@ test.skipIf(!enabled)("admin cannot convert between customer and staff accounts"
         expect(row!.role).toBe("CUSTOMER");
         expect(row!.isActive).toBe(false);
         await expect(
-            admin.admin.saveUser({ username: `x${stamp}`, fullName: "X", role: "CUSTOMER", password: "12345678", isActive: true }),
+            admin.admin.saveUser({
+                username: `x${stamp}`,
+                fullName: "X",
+                role: "CUSTOMER",
+                password: "12345678",
+                isActive: true,
+            }),
         ).rejects.toMatchObject({ code: "BAD_REQUEST" });
     } finally {
         await cleanup([customer.id]);

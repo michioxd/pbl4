@@ -64,7 +64,12 @@ export function ParkingPage({ canEdit = false }: { canEdit?: boolean }) {
             action={
                 canEdit && (
                     <Stack direction="row" spacing={1}>
-                        <Button variant="outlined" startIcon={<AddIcon />} disabled={!parking.data} onClick={() => setZoneEditor(null)}>
+                        <Button
+                            variant="outlined"
+                            startIcon={<AddIcon />}
+                            disabled={!parking.data}
+                            onClick={() => setZoneEditor(null)}
+                        >
                             Thêm khu vực
                         </Button>
                         <Button
@@ -147,7 +152,11 @@ export function ParkingPage({ canEdit = false }: { canEdit?: boolean }) {
                                     </Typography>
                                     {canEdit && (
                                         <Stack direction="row" spacing={1}>
-                                            <Button size="small" startIcon={<EditIcon />} onClick={() => setZoneEditor(item)}>
+                                            <Button
+                                                size="small"
+                                                startIcon={<EditIcon />}
+                                                onClick={() => setZoneEditor(item)}
+                                            >
                                                 Sửa khu vực
                                             </Button>
                                             <Button

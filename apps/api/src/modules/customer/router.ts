@@ -119,7 +119,8 @@ export const customerRouter = router({
         )
         .mutation(async ({ ctx, input }) => {
             const result = await topUpWallet(ctx.db, ctx.user.id, input.amountVnd, input.idempotencyKey);
-            if (!result.duplicate) await audit(ctx, "customer.wallet.topup", "wallet_transaction", result.transactionId);
+            if (!result.duplicate)
+                await audit(ctx, "customer.wallet.topup", "wallet_transaction", result.transactionId);
             return result;
         }),
 
@@ -201,7 +202,9 @@ export const customerRouter = router({
                         .set({
                             vehicleType: input.vehicleType,
                             updatedAt: new Date(),
-                            ...(plateChanged ? { licensePlate: input.licensePlate.toUpperCase(), normalizedPlate } : {}),
+                            ...(plateChanged
+                                ? { licensePlate: input.licensePlate.toUpperCase(), normalizedPlate }
+                                : {}),
                         })
                         .where(eq(vehicles.id, vehicle.id));
                 }),
@@ -247,7 +250,9 @@ export const customerRouter = router({
                         finalFeeVnd: parkingSessions.finalFeeVnd,
                         spaceCode: parkingSpaces.code,
                         zoneName: parkingZones.name,
-                        paymentStatus: sql<"PAID" | "UNPAID">`CASE WHEN EXISTS (SELECT 1 FROM payments p WHERE p.session_id=${parkingSessions.id} AND p.status='PAID') THEN 'PAID' ELSE 'UNPAID' END`,
+                        paymentStatus: sql<
+                            "PAID" | "UNPAID"
+                        >`CASE WHEN EXISTS (SELECT 1 FROM payments p WHERE p.session_id=${parkingSessions.id} AND p.status='PAID') THEN 'PAID' ELSE 'UNPAID' END`,
                     })
                     .from(parkingSessions)
                     .innerJoin(vehicles, eq(parkingSessions.vehicleId, vehicles.id))

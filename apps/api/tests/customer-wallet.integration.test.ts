@@ -33,14 +33,21 @@ async function scenario(balanceVnd = 0) {
                 licensePlate,
                 entryGateId: entryGate!.id,
                 entryTime: new Date(Date.now() - 90 * 60_000), // 2 periods: 5.000 + 3.000 = 8.000 VND
-                pricingSnapshot: { baseFeeVnd: 5000, baseMinutes: 60, additionalFeeVnd: 3000, additionalMinutes: 60, maxDailyFeeVnd: null },
+                pricingSnapshot: {
+                    baseFeeVnd: 5000,
+                    baseMinutes: 60,
+                    additionalFeeVnd: 3000,
+                    additionalMinutes: 60,
+                    maxDailyFeeVnd: null,
+                },
                 notes: uid ? `RFID:${uid}` : null,
             })
             .returning();
         sessionIds.push(session!.id);
         return session!;
     };
-    const balance = async () => (await db.select().from(schema.users).where(eq(schema.users.id, account.id)))[0]!.balanceVnd;
+    const balance = async () =>
+        (await db.select().from(schema.users).where(eq(schema.users.id, account.id)))[0]!.balanceVnd;
     const dispose = async () => {
         await db.delete(schema.walletTransactions).where(eq(schema.walletTransactions.userId, account.id));
         for (const id of sessionIds) {
@@ -49,7 +56,19 @@ async function scenario(balanceVnd = 0) {
         }
         await cleanup([account.id]);
     };
-    return { account, customer, staff, operatorId: adminRow!.id, exitGate: exitGate!, entryGate: entryGate!, plate, vehicle, park, balance, dispose };
+    return {
+        account,
+        customer,
+        staff,
+        operatorId: adminRow!.id,
+        exitGate: exitGate!,
+        entryGate: entryGate!,
+        plate,
+        vehicle,
+        park,
+        balance,
+        dispose,
+    };
 }
 
 const reason = "Kiểm tra tại cổng";
@@ -76,10 +95,18 @@ test.skipIf(!enabled)("top-up is idempotent, integer-only and bounded", async ()
         expect(results.filter((r) => !r.duplicate)).toHaveLength(1);
         expect(new Set(results.map((r) => r.transactionId)).size).toBe(1);
         expect(await t.balance()).toBe(50_000);
-        await expect(t.customer.customer.topUp({ amountVnd: 60_000, idempotencyKey: key })).rejects.toMatchObject({ code: "CONFLICT" });
-        await expect(t.customer.customer.topUp({ amountVnd: 1000.5, idempotencyKey: crypto.randomUUID() })).rejects.toMatchObject({ code: "BAD_REQUEST" });
-        await expect(t.customer.customer.topUp({ amountVnd: -5000, idempotencyKey: crypto.randomUUID() })).rejects.toMatchObject({ code: "BAD_REQUEST" });
-        await expect(t.customer.customer.topUp({ amountVnd: 100_000_000, idempotencyKey: crypto.randomUUID() })).rejects.toMatchObject({ code: "BAD_REQUEST" });
+        await expect(t.customer.customer.topUp({ amountVnd: 60_000, idempotencyKey: key })).rejects.toMatchObject({
+            code: "CONFLICT",
+        });
+        await expect(
+            t.customer.customer.topUp({ amountVnd: 1000.5, idempotencyKey: crypto.randomUUID() }),
+        ).rejects.toMatchObject({ code: "BAD_REQUEST" });
+        await expect(
+            t.customer.customer.topUp({ amountVnd: -5000, idempotencyKey: crypto.randomUUID() }),
+        ).rejects.toMatchObject({ code: "BAD_REQUEST" });
+        await expect(
+            t.customer.customer.topUp({ amountVnd: 100_000_000, idempotencyKey: crypto.randomUUID() }),
+        ).rejects.toMatchObject({ code: "BAD_REQUEST" });
         const wallet = await t.customer.customer.wallet({});
         expect(wallet.balanceVnd).toBe(50_000);
         expect(wallet.items).toHaveLength(1);
@@ -115,7 +142,9 @@ test.skipIf(!enabled)("staff exit charges the wallet once, or keeps AWAITING_PAY
         const charges = await db
             .select()
             .from(schema.walletTransactions)
-            .where(and(eq(schema.walletTransactions.sessionId, session.id), eq(schema.walletTransactions.type, "CHARGE")));
+            .where(
+                and(eq(schema.walletTransactions.sessionId, session.id), eq(schema.walletTransactions.type, "CHARGE")),
+            );
         expect(charges).toHaveLength(1);
         expect(charges[0]).toMatchObject({ amountVnd: 8_000, balanceAfterVnd: 2_000 });
 
@@ -166,17 +195,40 @@ test.skipIf(!enabled)("manual exit charges only when staff did not collect cash"
     const t = await scenario(10_000);
     try {
         const cash = await t.park();
-        await t.staff.sessions.manualExit({ sessionId: cash.id, exitGateId: t.exitGate.id, reason, paymentStatus: "PAID" });
+        await t.staff.sessions.manualExit({
+            sessionId: cash.id,
+            exitGateId: t.exitGate.id,
+            reason,
+            paymentStatus: "PAID",
+        });
         expect(await t.balance()).toBe(10_000);
         expect((await t.staff.sessions.get({ sessionId: cash.id })).payments[0]?.method).toBe("CASH");
 
         const unpaid = await t.park();
-        expect((await t.staff.sessions.manualExit({ sessionId: unpaid.id, exitGateId: t.exitGate.id, reason, paymentStatus: "UNPAID" })).paymentStatus).toBe("PAID");
+        expect(
+            (
+                await t.staff.sessions.manualExit({
+                    sessionId: unpaid.id,
+                    exitGateId: t.exitGate.id,
+                    reason,
+                    paymentStatus: "UNPAID",
+                })
+            ).paymentStatus,
+        ).toBe("PAID");
         expect(await t.balance()).toBe(2_000);
         expect((await t.staff.sessions.get({ sessionId: unpaid.id })).payments[0]?.method).toBe("WALLET");
 
         const short = await t.park();
-        expect((await t.staff.sessions.manualExit({ sessionId: short.id, exitGateId: t.exitGate.id, reason, paymentStatus: "UNPAID" })).paymentStatus).toBe("UNPAID");
+        expect(
+            (
+                await t.staff.sessions.manualExit({
+                    sessionId: short.id,
+                    exitGateId: t.exitGate.id,
+                    reason,
+                    paymentStatus: "UNPAID",
+                })
+            ).paymentStatus,
+        ).toBe("UNPAID");
         expect(await t.balance()).toBe(2_000);
         const detail = await t.staff.sessions.get({ sessionId: short.id });
         expect(detail.status).toBe("COMPLETED");
@@ -190,17 +242,24 @@ test.skipIf(!enabled)("RFID exit charges the wallet and holds the barrier when t
     const { db, schema, stamp } = harness!;
     const { handleRfidScan } = await import("../src/modules/sessions/rfid-service.ts");
     const t = await scenario(0);
-    const [controller] = await db.insert(schema.devices).values({ name: "RFID test", type: "ESP32", capabilities: ["barrier.open", "barrier.close"] }).returning({ id: schema.devices.id });
+    const [controller] = await db
+        .insert(schema.devices)
+        .values({ name: "RFID test", type: "ESP32", capabilities: ["barrier.open", "barrier.close"] })
+        .returning({ id: schema.devices.id });
     const barrier = spyOn(deviceGateway, "requestCommand");
     const opened = () => barrier.mock.calls.filter(([command]) => command.capability === "barrier.open").length;
     try {
         // Tagged member vehicle owned by a customer: charged, not free.
         const uid = `AA${stamp}0A`;
         await db.insert(schema.rfidTags).values({ vehicleId: t.vehicle.id, tagCode: uid });
-        const gateScan = (card: string, direction: "ENTRY" | "EXIT", plate = t.plate) => handleRfidScan({
-            uid: card, direction, gateId: (direction === "ENTRY" ? t.entryGate : t.exitGate).id,
-            dbClient: db, detection: capture(plate, direction === "ENTRY" ? "entry" : "exit"),
-        });
+        const gateScan = (card: string, direction: "ENTRY" | "EXIT", plate = t.plate) =>
+            handleRfidScan({
+                uid: card,
+                direction,
+                gateId: (direction === "ENTRY" ? t.entryGate : t.exitGate).id,
+                dbClient: db,
+                detection: capture(plate, direction === "ENTRY" ? "entry" : "exit"),
+            });
         await db.update(schema.rfidTags).set({ isActive: false }).where(eq(schema.rfidTags.tagCode, uid));
         await expect(gateScan(uid, "ENTRY")).rejects.toMatchObject({ code: "FORBIDDEN" });
         await db.update(schema.rfidTags).set({ isActive: true }).where(eq(schema.rfidTags.tagCode, uid));
@@ -208,10 +267,19 @@ test.skipIf(!enabled)("RFID exit charges the wallet and holds the barrier when t
         await expect(gateScan(uid, "EXIT", newPlate())).rejects.toMatchObject({ code: "BAD_REQUEST" });
         const session = await t.park(t.plate, t.vehicle.id, uid);
         await expect(gateScan(`EE${stamp}0E`, "EXIT")).rejects.toMatchObject({ code: "NOT_FOUND" });
-        const scan = () => handleRfidScan({ uid, direction: "EXIT", gateId: t.exitGate.id, dbClient: db, detection: capture(t.plate) });
+        const scan = () =>
+            handleRfidScan({
+                uid,
+                direction: "EXIT",
+                gateId: t.exitGate.id,
+                dbClient: db,
+                detection: capture(t.plate),
+            });
 
         expect((await scan()).awaitingPayment).toBe(true);
-        const held = (await db.select().from(schema.parkingSessions).where(eq(schema.parkingSessions.id, session.id)))[0]!;
+        const held = (
+            await db.select().from(schema.parkingSessions).where(eq(schema.parkingSessions.id, session.id))
+        )[0]!;
         expect(held.status).toBe("AWAITING_PAYMENT");
         expect(held.finalFeeVnd).toBe(8_000);
         expect(opened()).toBe(0);
@@ -221,7 +289,9 @@ test.skipIf(!enabled)("RFID exit charges the wallet and holds the barrier when t
         const done = await scan();
         expect(done.feeVnd).toBe(8_000);
         expect(await t.balance()).toBe(2_000);
-        const completed = (await db.select().from(schema.parkingSessions).where(eq(schema.parkingSessions.id, session.id)))[0]!;
+        const completed = (
+            await db.select().from(schema.parkingSessions).where(eq(schema.parkingSessions.id, session.id))
+        )[0]!;
         expect(completed.status).toBe("COMPLETED");
         expect(opened()).toBe(1);
         await expect(scan()).rejects.toBeDefined();
@@ -229,12 +299,24 @@ test.skipIf(!enabled)("RFID exit charges the wallet and holds the barrier when t
 
         const counter = await t.park(t.plate, t.vehicle.id, uid);
         const scanDetection = capture(t.plate);
-        const waiting = await handleRfidScan({ uid, direction: "EXIT", gateId: t.exitGate.id, dbClient: db, detection: scanDetection });
-        expect(waiting.awaitingPayment).toBe(true);
-        const confirm = (feeVnd: number, userId?: string) => handleRfidScan({
-            uid, direction: "EXIT", gateId: t.exitGate.id, dbClient: db, detection: scanDetection,
-            confirmation: { sessionId: counter.id, feeVnd, eventId: scanDetection.eventId }, userId,
+        const waiting = await handleRfidScan({
+            uid,
+            direction: "EXIT",
+            gateId: t.exitGate.id,
+            dbClient: db,
+            detection: scanDetection,
         });
+        expect(waiting.awaitingPayment).toBe(true);
+        const confirm = (feeVnd: number, userId?: string) =>
+            handleRfidScan({
+                uid,
+                direction: "EXIT",
+                gateId: t.exitGate.id,
+                dbClient: db,
+                detection: scanDetection,
+                confirmation: { sessionId: counter.id, feeVnd, eventId: scanDetection.eventId },
+                userId,
+            });
         await expect(confirm(waiting.feeVnd!)).rejects.toMatchObject({ code: "FORBIDDEN" });
         await expect(confirm(waiting.feeVnd! + 1, t.operatorId)).rejects.toMatchObject({ code: "CONFLICT" });
         expect(opened()).toBe(1);
@@ -251,49 +333,71 @@ test.skipIf(!enabled)("RFID exit charges the wallet and holds the barrier when t
     }
 });
 
-test.skipIf(!enabled)("unregistered cards are visitor passes; cash confirmation requires the entry card and plate", async () => {
-    const { db, schema, stamp } = harness!;
-    const { handleGateDetection, handleGateRfid } = await import("../src/modules/sessions/gate-workflow.ts");
-    const t = await scenario(20_000);
-    const extra: string[] = [];
-    const [controller] = await db.insert(schema.devices).values({ name: "RFID test", type: "ESP32", capabilities: ["barrier.open", "barrier.close"] }).returning({ id: schema.devices.id });
-    const spaceBefore = await db.select().from(schema.parkingSpaces);
-    try {
-        const uid = `CB${stamp}0B`;
-        await expect(handleGateRfid({ uid, direction: "ENTRY", gateId: t.entryGate.id })).rejects.toMatchObject({ code: "PRECONDITION_FAILED" });
-        await handleGateDetection(capture(t.plate, "entry"));
-        const entry = await handleGateRfid({ uid, direction: "ENTRY", deviceId: controller!.id });
-        extra.push(entry.sessionId);
-        expect(entry.member).toBe(false);
-        const [visitor] = await db.select().from(schema.parkingSessions).where(eq(schema.parkingSessions.id, entry.sessionId));
-        expect(visitor!.vehicleId).toBeNull();
-        const out = (card = uid) => handleGateRfid({ uid: card, direction: "EXIT", deviceId: controller!.id });
-        await expect(out()).rejects.toMatchObject({ code: "PRECONDITION_FAILED" });
-        await handleGateDetection(capture(newPlate()));
-        await expect(out()).rejects.toMatchObject({ code: "BAD_REQUEST" });
-        await handleGateDetection(capture(t.plate));
-        await expect(out(`CC${stamp}0C`)).rejects.toMatchObject({ code: "NOT_FOUND" });
-        const quote = await out();
-        expect(quote.awaitingPayment).toBe(true);
-        expect((await t.staff.sessions.get({ sessionId: entry.sessionId })).payments).toEqual([]);
-        const confirmation = { gateId: t.exitGate.id, sessionId: entry.sessionId, feeVnd: quote.feeVnd! };
-        expect((await t.staff.gates.workflow({ gateId: t.exitGate.id, direction: "EXIT" })).payment).toMatchObject({ sessionId: entry.sessionId, feeVnd: quote.feeVnd });
-        await expect(t.customer.gates.confirmExitPayment(confirmation)).rejects.toMatchObject({ code: "FORBIDDEN" });
-        await t.staff.gates.confirmExitPayment(confirmation);
-        await expect(t.staff.gates.confirmExitPayment(confirmation)).rejects.toMatchObject({ code: "CONFLICT" });
-        const detail = await t.staff.sessions.get({ sessionId: entry.sessionId });
-        expect(detail.status).toBe("COMPLETED");
-        expect(detail.payments).toMatchObject([{ method: "CASH", status: "PAID" }]);
-        expect(await t.balance()).toBe(20_000);
-    } finally {
-        await db.delete(schema.devices).where(eq(schema.devices.id, controller!.id));
-        for (const id of extra) {
-            await db.delete(schema.auditLogs).where(eq(schema.auditLogs.resourceId, id));
-            await db.update(schema.walletTransactions).set({ sessionId: null }).where(eq(schema.walletTransactions.sessionId, id));
-            await db.delete(schema.parkingSessions).where(eq(schema.parkingSessions.id, id));
+test.skipIf(!enabled)(
+    "unregistered cards are visitor passes; cash confirmation requires the entry card and plate",
+    async () => {
+        const { db, schema, stamp } = harness!;
+        const { handleGateDetection, handleGateRfid } = await import("../src/modules/sessions/gate-workflow.ts");
+        const t = await scenario(20_000);
+        const extra: string[] = [];
+        const [controller] = await db
+            .insert(schema.devices)
+            .values({ name: "RFID test", type: "ESP32", capabilities: ["barrier.open", "barrier.close"] })
+            .returning({ id: schema.devices.id });
+        const spaceBefore = await db.select().from(schema.parkingSpaces);
+        try {
+            const uid = `CB${stamp}0B`;
+            await expect(handleGateRfid({ uid, direction: "ENTRY", gateId: t.entryGate.id })).rejects.toMatchObject({
+                code: "PRECONDITION_FAILED",
+            });
+            await handleGateDetection(capture(t.plate, "entry"));
+            const entry = await handleGateRfid({ uid, direction: "ENTRY", deviceId: controller!.id });
+            extra.push(entry.sessionId);
+            expect(entry.member).toBe(false);
+            const [visitor] = await db
+                .select()
+                .from(schema.parkingSessions)
+                .where(eq(schema.parkingSessions.id, entry.sessionId));
+            expect(visitor!.vehicleId).toBeNull();
+            const out = (card = uid) => handleGateRfid({ uid: card, direction: "EXIT", deviceId: controller!.id });
+            await expect(out()).rejects.toMatchObject({ code: "PRECONDITION_FAILED" });
+            await handleGateDetection(capture(newPlate()));
+            await expect(out()).rejects.toMatchObject({ code: "BAD_REQUEST" });
+            await handleGateDetection(capture(t.plate));
+            await expect(out(`CC${stamp}0C`)).rejects.toMatchObject({ code: "NOT_FOUND" });
+            const quote = await out();
+            expect(quote.awaitingPayment).toBe(true);
+            expect((await t.staff.sessions.get({ sessionId: entry.sessionId })).payments).toEqual([]);
+            const confirmation = { gateId: t.exitGate.id, sessionId: entry.sessionId, feeVnd: quote.feeVnd! };
+            expect((await t.staff.gates.workflow({ gateId: t.exitGate.id, direction: "EXIT" })).payment).toMatchObject({
+                sessionId: entry.sessionId,
+                feeVnd: quote.feeVnd,
+            });
+            await expect(t.customer.gates.confirmExitPayment(confirmation)).rejects.toMatchObject({
+                code: "FORBIDDEN",
+            });
+            await t.staff.gates.confirmExitPayment(confirmation);
+            await expect(t.staff.gates.confirmExitPayment(confirmation)).rejects.toMatchObject({ code: "CONFLICT" });
+            const detail = await t.staff.sessions.get({ sessionId: entry.sessionId });
+            expect(detail.status).toBe("COMPLETED");
+            expect(detail.payments).toMatchObject([{ method: "CASH", status: "PAID" }]);
+            expect(await t.balance()).toBe(20_000);
+        } finally {
+            await db.delete(schema.devices).where(eq(schema.devices.id, controller!.id));
+            for (const id of extra) {
+                await db.delete(schema.auditLogs).where(eq(schema.auditLogs.resourceId, id));
+                await db
+                    .update(schema.walletTransactions)
+                    .set({ sessionId: null })
+                    .where(eq(schema.walletTransactions.sessionId, id));
+                await db.delete(schema.parkingSessions).where(eq(schema.parkingSessions.id, id));
+            }
+            for (const space of spaceBefore)
+                await db
+                    .update(schema.parkingSpaces)
+                    .set({ status: space.status })
+                    .where(eq(schema.parkingSpaces.id, space.id));
+            await t.dispose();
         }
-        for (const space of spaceBefore)
-            await db.update(schema.parkingSpaces).set({ status: space.status }).where(eq(schema.parkingSpaces.id, space.id));
-        await t.dispose();
-    }
-});
+    },
+);

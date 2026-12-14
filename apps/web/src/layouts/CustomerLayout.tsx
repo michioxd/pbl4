@@ -1,17 +1,6 @@
 import type { ReactNode } from "react";
 import { NavLink, useLocation } from "react-router-dom";
-import {
-    AppBar,
-    Box,
-    Button,
-    IconButton,
-    Stack,
-    Tab,
-    Tabs,
-    Toolbar,
-    Tooltip,
-    Typography,
-} from "@mui/material";
+import { AppBar, Box, Button, IconButton, Stack, Tab, Tabs, Toolbar, Tooltip, Typography } from "@mui/material";
 import DarkModeRoundedIcon from "@mui/icons-material/DarkModeRounded";
 import LightModeRoundedIcon from "@mui/icons-material/LightModeRounded";
 import LogoutRoundedIcon from "@mui/icons-material/LogoutRounded";
@@ -55,7 +44,12 @@ export default function CustomerLayout({
                     <Typography variant="h6" component="div" noWrap sx={{ flexGrow: 1 }}>
                         Bãi đỗ xe của tôi
                     </Typography>
-                    <Typography variant="body2" color="text.secondary" noWrap sx={{ display: { xs: "none", sm: "block" } }}>
+                    <Typography
+                        variant="body2"
+                        color="text.secondary"
+                        noWrap
+                        sx={{ display: { xs: "none", sm: "block" } }}
+                    >
                         {name}
                     </Typography>
                     <Tooltip title={mode === "light" ? "Chế độ tối" : "Chế độ sáng"}>
@@ -75,7 +69,14 @@ export default function CustomerLayout({
                 </Toolbar>
                 <Tabs value={current} variant="scrollable" scrollButtons="auto" aria-label="Điều hướng khách hàng">
                     {NAV_ITEMS.map((item) => (
-                        <Tab key={item.path} value={item.path} label={item.label} component={NavLink} to={item.path} end />
+                        <Tab
+                            key={item.path}
+                            value={item.path}
+                            label={item.label}
+                            component={NavLink}
+                            to={item.path}
+                            end
+                        />
                     ))}
                 </Tabs>
             </AppBar>

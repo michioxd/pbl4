@@ -10,6 +10,7 @@
 namespace
 {
 constexpr size_t CACHE_SIZE = 32;
+constexpr size_t BARRIER_RESERVED_SLOTS = 8;
 struct Result
 {
   char id[37] = {}, status[10] = {}, message[96] = {};
@@ -105,11 +106,67 @@ void handleCommand(const char *text, const char *deviceId)
       return;
     }
   }
-  int index = -1;
-  int64_t now = nowMs();
-  for (size_t i = 0; i < CACHE_SIZE; ++i)
+  const auto respond = [&](const char *status, const char *message)
   {
-    if (!results[i].id[0] || (results[i].expires < now && strcmp(results[i].status, "ACCEPTED")))
+    publishCommandAck(id, status, message);
+    cJSON_Delete(json);
+  };
+  const int64_t now = nowMs();
+  if (!mqttClockReady())
+  {
+    respond("REJECTED", "Waiting for server clock sync");
+    return;
+  }
+  const int64_t expires = parseExpiry(stringValue(json, "expiresAt"));
+  if (!expires || expires <= now)
+  {
+    respond("REJECTED", expires ? "Command expired" : "Invalid expiresAt (expected UTC ISO-8601)");
+    return;
+  }
+  const char *type = stringValue(json, "type");
+  cJSON *payload = cJSON_GetObjectItemCaseSensitive(json, "payload");
+  if (!type || !cJSON_IsObject(payload))
+  {
+    respond("REJECTED", "Expected type and object payload");
+    return;
+  }
+  if (!strcmp(type, "ping"))
+  {
+    respond("COMPLETED", "pong");
+    return;
+  }
+
+  const bool open = !strcmp(type, "barrier.open");
+  const bool movement = open || !strcmp(type, "barrier.close");
+  const bool query = !strcmp(type, "barrier.status");
+  const char *gate = nullptr;
+  if (movement || query)
+  {
+    gate = stringValue(payload, "barrier");
+    if ((!gate && (!query || cJSON_HasObjectItem(payload, "barrier"))) || (gate && strcmp(gate, "ENTRY") && strcmp(gate, "EXIT")))
+    {
+      respond("REJECTED", "Invalid barrier");
+      return;
+    }
+    if (query)
+    {
+      markDeviceStateDirty();
+      respond("COMPLETED", gate ? barrierStatus(!strcmp(gate, "EXIT")) : "State requested");
+      return;
+    }
+  }
+  const bool display = !strcmp(type, "display.show_message");
+  if (!movement && !display && strcmp(type, "buzzer.beep"))
+  {
+    respond("REJECTED", "Unsupported command");
+    return;
+  }
+
+  int index = -1;
+  const size_t limit = movement ? CACHE_SIZE : CACHE_SIZE - BARRIER_RESERVED_SLOTS;
+  for (size_t i = 0; i < limit; ++i)
+  {
+    if (!results[i].id[0] || (results[i].expires <= now && strcmp(results[i].status, "ACCEPTED")))
     {
       index = i;
       break;
@@ -117,56 +174,23 @@ void handleCommand(const char *text, const char *deviceId)
   }
   if (index < 0)
   {
-    Result full;
-    strlcpy(full.id, id, sizeof(full.id));
-    strlcpy(full.status, "REJECTED", sizeof(full.status));
-    strlcpy(full.message, "Command cache full; retry after expiry", sizeof(full.message));
-    publishCommandAck(full.id, full.status, full.message);
-    cJSON_Delete(json);
+    respond("REJECTED", "Command cache full; retry after expiry");
     return;
   }
   Result &r = results[index];
   r = Result{};
   strlcpy(r.id, id, sizeof(r.id));
-  r.expires = parseExpiry(stringValue(json, "expiresAt"));
-  const char *type = stringValue(json, "type");
-  cJSON *payload = cJSON_GetObjectItemCaseSensitive(json, "payload");
+  r.expires = expires;
   auto reject = [&](const char *message)
   { finish(index, "REJECTED", message); cJSON_Delete(json); };
-  if (now < 1700000000000LL || !r.expires || r.expires <= now)
+  if (movement)
   {
-    reject("Clock unsynchronized, invalid expiry, or expired command");
-    return;
-  }
-  if (!type || !cJSON_IsObject(payload))
-  {
-    reject("Expected type and object payload");
-    return;
-  }
-  if (!strcmp(type, "barrier.open") || !strcmp(type, "barrier.close") || !strcmp(type, "barrier.status"))
-  {
-    const char *gate = stringValue(payload, "barrier");
-    bool query = !strcmp(type, "barrier.status");
-    if ((!gate && (!query || cJSON_HasObjectItem(payload, "barrier"))) || (gate && strcmp(gate, "ENTRY") && strcmp(gate, "EXIT")))
-    {
-      reject("Invalid barrier");
-      return;
-    }
-    if (query)
-    {
-      markDeviceStateDirty();
-      finish(index, "COMPLETED", gate ? barrierStatus(!strcmp(gate, "EXIT")) : "State requested");
-      cJSON_Delete(json);
-      return;
-    }
-
     const int lane = !strcmp(gate, "EXIT");
     if (!canMoveBarrier(lane))
     {
       reject("Barrier unavailable, busy, or unsafe");
       return;
     }
-    const bool open = !strcmp(type, "barrier.open");
     if (atBarrierLimit(lane, open))
     {
       finish(index, "COMPLETED", "Already at requested limit");
@@ -190,7 +214,7 @@ void handleCommand(const char *text, const char *deviceId)
     }
     publishCommandAck(r.id, r.status, r.message);
   }
-  else if (!strcmp(type, "display.show_message"))
+  else if (display)
   {
     const char *line1 = stringValue(payload, "line1"), *line2 = stringValue(payload, "line2");
     unsigned duration;
@@ -213,7 +237,7 @@ void handleCommand(const char *text, const char *deviceId)
     applyDisplayMessage(target, line1, line2, idle, duration);
     finish(index, "COMPLETED", "LCD updated");
   }
-  else if (!strcmp(type, "buzzer.beep"))
+  else
   {
     unsigned count, duration;
     if (!buzzerAvailable() || buzzerBusy() || !numberOption(payload, "count", 1, 10, count) || !numberOption(payload, "durationMs", 100, 2000, duration))
@@ -231,16 +255,6 @@ void handleCommand(const char *text, const char *deviceId)
     queueBeeps(count, duration, index);
     finish(index, "ACCEPTED", "Buzzer started");
     // Completion is recorded by the non-blocking buzzer poll.
-  }
-  else if (!strcmp(type, "ping"))
-  {
-    // Liveness probe: answer immediately so the server can confirm this device is reachable.
-    finish(index, "COMPLETED", "pong");
-  }
-  else
-  {
-    reject("Unsupported command");
-    return;
   }
   cJSON_Delete(json);
 }

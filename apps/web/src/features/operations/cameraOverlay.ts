@@ -12,9 +12,13 @@ export function readBoundingBox(value: unknown): NormalizedBox | null {
     const { x, y, width, height } = box;
     if (
         box.coordinateSpace !== "normalized" ||
-        typeof x !== "number" || typeof y !== "number" || typeof width !== "number" || typeof height !== "number" ||
+        typeof x !== "number" ||
+        typeof y !== "number" ||
+        typeof width !== "number" ||
+        typeof height !== "number" ||
         ![x, y, width, height].every(Number.isFinite)
-    ) return null;
+    )
+        return null;
     if (x < 0 || y < 0 || width <= 0 || height <= 0 || x + width > 1 || y + height > 1) return null;
     return { x, y, width, height, coordinateSpace: "normalized" };
 }

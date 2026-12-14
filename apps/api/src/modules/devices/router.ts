@@ -64,9 +64,8 @@ export const devicesRouter = router({
             return {
                 items: items.map((device) => ({
                     ...device,
-                    reportedSlots: z
-                        .object({ slots: z.array(reportedSlotSchema) })
-                        .safeParse(device.metadata).data?.slots ?? [],
+                    reportedSlots:
+                        z.object({ slots: z.array(reportedSlotSchema) }).safeParse(device.metadata).data?.slots ?? [],
                 })),
                 total: Number(totals[0]?.total ?? 0),
                 mode: config.integrationMode,
@@ -135,7 +134,12 @@ export const devicesRouter = router({
             await ctx.db.transaction(async (tx) => {
                 await tx
                     .update(deviceCommands)
-                    .set({ status, sentAt: new Date(), completedAt: new Date(), result: { ...result, mode: config.integrationMode } })
+                    .set({
+                        status,
+                        sentAt: new Date(),
+                        completedAt: new Date(),
+                        result: { ...result, mode: config.integrationMode },
+                    })
                     .where(eq(deviceCommands.id, id));
                 await tx.insert(deviceEvents).values({
                     deviceId: device.id,

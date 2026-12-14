@@ -34,7 +34,9 @@ test("camera mock explicitly returns no feed and rejects credential URLs", async
 test("controller boot state accepts unknown barrier positions but rejects invalid statuses", () => {
     const state = { deviceId: id, online: true, slots: [], barriers: [{ type: "ENTRY", status: "UNKNOWN" }] };
     expect(deviceStateSchema.safeParse(state).success).toBe(true);
-    expect(deviceStateSchema.safeParse({ ...state, barriers: [{ type: "ENTRY", status: "BROKEN" }] }).success).toBe(false);
+    expect(deviceStateSchema.safeParse({ ...state, barriers: [{ type: "ENTRY", status: "BROKEN" }] }).success).toBe(
+        false,
+    );
 });
 test("device simulator handles commands and timeout without physical effects", async () => {
     const gateway = new MockDeviceGateway();

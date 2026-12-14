@@ -46,17 +46,17 @@ void printLine(LiquidCrystal_I2C &lcd, int row, const char *text)
   lcd.setCursor(0, row);
   lcd.print(line);
 }
-const char *connectionMessage(bool wifiConnected, bool mqttConnected, bool started, bool waiting, bool ready = false)
+const char *connectionMessage(bool wifiConnected, bool mqttConnected, bool started, bool clockReady, bool waitingForTlsClock)
 {
   if (!wifiConnected)
     return "WAITING WIFI";
+  if (waitingForTlsClock)
+    return "DONG BO GIO TLS";
   if (!started)
     return "LOI KHOI TAO MQTT";
   if (!mqttConnected)
     return "MQTT: CONNECTING";
-  if (ready)
-    return "MOI QUET THE";
-  return waiting ? "DANG DOI SERVER" : "MQTT: OK";
+  return clockReady ? "DANG DOI SERVER" : "DONG BO GIO";
 }
 
 void updateDisplay(Display &display, const char *line1, const char *line2, bool idle, unsigned duration)
@@ -147,18 +147,14 @@ void resetDisplays()
   }
 }
 
-void pollConnectionDisplay(bool wifiConnected, bool mqttConnected, bool mqttStarted)
+void pollConnectionDisplay(bool wifiConnected, bool mqttConnected, bool mqttStarted, bool clockReady, bool waitingForTlsClock)
 {
   static bool wasConnected = false;
-  static uint32_t connectedSince = 0;
   static const char *lastMessage = nullptr;
-  if (mqttConnected && !wasConnected)
-    connectedSince = millis();
   if (!mqttConnected && wasConnected)
     resetDisplays();
   wasConnected = mqttConnected;
-  const char *message = connectionMessage(wifiConnected, mqttConnected, mqttStarted,
-                                          mqttConnected && uint32_t(millis() - connectedSince) >= 1500);
+  const char *message = connectionMessage(wifiConnected, mqttConnected, mqttStarted, clockReady, waitingForTlsClock);
   bool changed = !lastMessage || strcmp(lastMessage, message);
   lastMessage = message;
   for (Display &display : displays)
@@ -192,13 +188,12 @@ void checkDisplayHelpers()
 {
   assert(lcdText("12345678901234567") == "1234567890123456");
   assert(lcdText("\xc3\xa9\xe4\xb8\xad") == "??");
-  assert(!strcmp(connectionMessage(false, false, true, true), "WAITING WIFI"));
-  assert(!strcmp(connectionMessage(true, false, false, false), "LOI KHOI TAO MQTT"));
-  assert(!strcmp(connectionMessage(true, false, true, true), "MQTT: CONNECTING"));
-  assert(!strcmp(connectionMessage(true, true, true, false), "MQTT: OK"));
-  assert(!strcmp(connectionMessage(true, true, true, true), "DANG DOI SERVER"));
-  assert(!strcmp(connectionMessage(true, true, true, true, true), "MOI QUET THE"));
-  assert(!strcmp(connectionMessage(true, false, true, true, true), "MQTT: CONNECTING"));
+  assert(!strcmp(connectionMessage(false, false, false, false, false), "WAITING WIFI"));
+  assert(!strcmp(connectionMessage(true, false, false, false, true), "DONG BO GIO TLS"));
+  assert(!strcmp(connectionMessage(true, false, false, false, false), "LOI KHOI TAO MQTT"));
+  assert(!strcmp(connectionMessage(true, false, true, true, false), "MQTT: CONNECTING"));
+  assert(!strcmp(connectionMessage(true, true, true, false, false), "DONG BO GIO"));
+  assert(!strcmp(connectionMessage(true, true, true, true, false), "DANG DOI SERVER"));
   cJSON *payload = cJSON_CreateObject();
   assert(displayTarget(payload) == 2);
   cJSON_AddStringToObject(payload, "barrier", "ENTRY");

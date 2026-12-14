@@ -11,16 +11,21 @@ struct Barrier
 {
   const char *type;
   int servoPin, openPin, closedPin, obstaclePin;
+  int openAngle, closedAngle;
   Servo servo;
   const char *status = "UNKNOWN";
   bool moving = false, targetOpen = false;
   uint32_t started = 0;
   int command = -1;
+
+  void writeTarget(bool opening) { servo.write(opening ? openAngle : closedAngle); }
 };
 
 Barrier barriers[] = {
-    {BARRIER_PINS[0].direction, BARRIER_PINS[0].servo, BARRIER_PINS[0].openLimit, BARRIER_PINS[0].closedLimit, BARRIER_PINS[0].obstacle},
-    {BARRIER_PINS[1].direction, BARRIER_PINS[1].servo, BARRIER_PINS[1].openLimit, BARRIER_PINS[1].closedLimit, BARRIER_PINS[1].obstacle}};
+    {BARRIER_PINS[0].direction, BARRIER_PINS[0].servo, BARRIER_PINS[0].openLimit, BARRIER_PINS[0].closedLimit, BARRIER_PINS[0].obstacle,
+     ENTRY_SERVO_OPEN_ANGLE, ENTRY_SERVO_CLOSED_ANGLE},
+    {BARRIER_PINS[1].direction, BARRIER_PINS[1].servo, BARRIER_PINS[1].openLimit, BARRIER_PINS[1].closedLimit, BARRIER_PINS[1].obstacle,
+     EXIT_SERVO_OPEN_ANGLE, EXIT_SERVO_CLOSED_ANGLE}};
 
 bool unsafe(const Barrier &b)
 {
@@ -108,7 +113,7 @@ const char *startBarrierMove(int lane, bool opening, int command)
     b.servo.detach();
     return "Safety input changed before movement";
   }
-  b.servo.write(opening ? 90 : 0);
+  b.writeTarget(opening);
   b.targetOpen = opening;
   b.started = millis();
   b.command = command;
@@ -208,7 +213,7 @@ ServoCheck checkBarrierStartup(int lane)
           failure = "safety input active before startup movement";
           break;
         }
-        b.servo.write(opening ? 90 : 0);
+        b.writeTarget(opening);
         const uint32_t started = millis();
         bool stopped = false;
         while (!(stopped = unsafe(b)) && !active(limitPin) && uint32_t(millis() - started) < movementTimeoutMs)

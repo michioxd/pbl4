@@ -27,7 +27,10 @@ type VehicleType = "CAR" | "MOTORBIKE" | "TRUCK" | "BUS" | "OTHER";
 const VEHICLE_TYPES: VehicleType[] = ["MOTORBIKE", "CAR", "TRUCK", "BUS", "OTHER"];
 
 export function CustomerOverviewPage() {
-    const wallet = useQuery({ queryKey: ["customer", "wallet", 1], queryFn: () => api.customer.wallet.query({ page: 1 }) });
+    const wallet = useQuery({
+        queryKey: ["customer", "wallet", 1],
+        queryFn: () => api.customer.wallet.query({ page: 1 }),
+    });
     const active = useQuery({
         queryKey: ["customer", "sessions", "active"],
         queryFn: () => api.customer.mySessions.query({ page: 1, activeOnly: true }),
@@ -47,8 +50,8 @@ export function CustomerOverviewPage() {
         <Page title="Tổng quan" description="Số dư ví và xe đang gửi trong bãi.">
             {awaiting.length > 0 && (
                 <Alert severity="warning">
-                    Có {awaiting.length} xe chờ thanh toán. Nếu số dư ví không đủ, vui lòng thanh toán tiền mặt với
-                    nhân viên trực cổng ra.
+                    Có {awaiting.length} xe chờ thanh toán. Nếu số dư ví không đủ, vui lòng thanh toán tiền mặt với nhân
+                    viên trực cổng ra.
                 </Alert>
             )}
             <Box sx={{ display: "grid", gap: 2, gridTemplateColumns: { xs: "1fr", sm: "1fr 1fr" } }}>
@@ -258,7 +261,12 @@ export function CustomerVehiclesPage() {
                 </DialogContent>
                 <DialogActions>
                     <Button onClick={() => setRemoving(undefined)}>Hủy</Button>
-                    <Button color="error" variant="contained" disabled={remove.isPending} onClick={() => remove.mutate()}>
+                    <Button
+                        color="error"
+                        variant="contained"
+                        disabled={remove.isPending}
+                        onClick={() => remove.mutate()}
+                    >
                         Xóa xe
                     </Button>
                 </DialogActions>

@@ -29,6 +29,10 @@
 #ifndef MQTT_CA_CERT
 #define MQTT_CA_CERT ""
 #endif
+// Only mqtts:// needs an NTP source before TLS can verify the broker certificate.
+#ifndef MQTT_TLS_NTP_SERVER
+#define MQTT_TLS_NTP_SERVER "pool.ntp.org"
+#endif
 #ifndef ENTRY_OPEN_LIMIT_PIN
 #define ENTRY_OPEN_LIMIT_PIN -1
 #endif
@@ -49,6 +53,19 @@
 #endif
 #ifndef EXIT_OBSTACLE_PIN
 #define EXIT_OBSTACLE_PIN -1
+#endif
+// Servo target angles in degrees. Calibrate with the barrier arm disconnected.
+#ifndef ENTRY_SERVO_OPEN_ANGLE
+#define ENTRY_SERVO_OPEN_ANGLE 180
+#endif
+#ifndef ENTRY_SERVO_CLOSED_ANGLE
+#define ENTRY_SERVO_CLOSED_ANGLE 90
+#endif
+#ifndef EXIT_SERVO_OPEN_ANGLE
+#define EXIT_SERVO_OPEN_ANGLE 180
+#endif
+#ifndef EXIT_SERVO_CLOSED_ANGLE
+#define EXIT_SERVO_CLOSED_ANGLE 90
 #endif
 // GPIO34 is input-only on ESP32. Set -1 to disable sound.
 #ifndef BUZZER_PIN

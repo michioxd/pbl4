@@ -20,9 +20,7 @@ export interface Context {
 }
 export declare function createContext({ req, resHeaders }: FetchCreateContextFnOptions): Promise<Context>;
 export declare function createWebSocketContext(req: IncomingMessage): Promise<Context>;
-export declare function expressResponseMeta({ ctx }: {
-    ctx?: Context;
-}): {
+export declare function expressResponseMeta({ ctx }: { ctx?: Context }): {
     headers: Headers | undefined;
 };
 export declare function createExpressContext({ req }: CreateExpressContextOptions): Promise<Context>;

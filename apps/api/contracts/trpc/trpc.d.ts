@@ -15,54 +15,108 @@ export declare const router: import("@trpc/server").TRPCRouterBuilder<{
     };
     transformer: false;
 }>;
-export declare const publicProcedure: import("@trpc/server").TRPCProcedureBuilder<Context, object, object, import("@trpc/server").TRPCUnsetMarker, import("@trpc/server").TRPCUnsetMarker, import("@trpc/server").TRPCUnsetMarker, import("@trpc/server").TRPCUnsetMarker, false>;
-export declare const protectedProcedure: import("@trpc/server").TRPCProcedureBuilder<Context, object, {
-    user: import("./context.ts").AuthUser;
-    req: Request;
-    resHeaders: Headers;
-    db: import("drizzle-orm/postgres-js").PostgresJsDatabase<typeof import("../db/schema/index.ts")> & {
-        $client: import("postgres").Sql<{}>;
-    };
-    sessionHash: string | null;
-    clientIp: string | undefined;
-}, import("@trpc/server").TRPCUnsetMarker, import("@trpc/server").TRPCUnsetMarker, import("@trpc/server").TRPCUnsetMarker, import("@trpc/server").TRPCUnsetMarker, false>;
-export declare const adminProcedure: import("@trpc/server").TRPCProcedureBuilder<Context, object, {
-    user: import("./context.ts").AuthUser;
-    req: Request;
-    resHeaders: Headers;
-    db: import("drizzle-orm/postgres-js").PostgresJsDatabase<typeof import("../db/schema/index.ts")> & {
-        $client: import("postgres").Sql<{}>;
-    };
-    sessionHash: string | null;
-    clientIp: string | undefined;
-}, import("@trpc/server").TRPCUnsetMarker, import("@trpc/server").TRPCUnsetMarker, import("@trpc/server").TRPCUnsetMarker, import("@trpc/server").TRPCUnsetMarker, false>;
-export declare const staffProcedure: import("@trpc/server").TRPCProcedureBuilder<Context, object, {
-    user: import("./context.ts").AuthUser;
-    req: Request;
-    resHeaders: Headers;
-    db: import("drizzle-orm/postgres-js").PostgresJsDatabase<typeof import("../db/schema/index.ts")> & {
-        $client: import("postgres").Sql<{}>;
-    };
-    sessionHash: string | null;
-    clientIp: string | undefined;
-}, import("@trpc/server").TRPCUnsetMarker, import("@trpc/server").TRPCUnsetMarker, import("@trpc/server").TRPCUnsetMarker, import("@trpc/server").TRPCUnsetMarker, false>;
-export declare const operatorProcedure: import("@trpc/server").TRPCProcedureBuilder<Context, object, {
-    user: import("./context.ts").AuthUser;
-    req: Request;
-    resHeaders: Headers;
-    db: import("drizzle-orm/postgres-js").PostgresJsDatabase<typeof import("../db/schema/index.ts")> & {
-        $client: import("postgres").Sql<{}>;
-    };
-    sessionHash: string | null;
-    clientIp: string | undefined;
-}, import("@trpc/server").TRPCUnsetMarker, import("@trpc/server").TRPCUnsetMarker, import("@trpc/server").TRPCUnsetMarker, import("@trpc/server").TRPCUnsetMarker, false>;
-export declare const customerProcedure: import("@trpc/server").TRPCProcedureBuilder<Context, object, {
-    user: import("./context.ts").AuthUser;
-    req: Request;
-    resHeaders: Headers;
-    db: import("drizzle-orm/postgres-js").PostgresJsDatabase<typeof import("../db/schema/index.ts")> & {
-        $client: import("postgres").Sql<{}>;
-    };
-    sessionHash: string | null;
-    clientIp: string | undefined;
-}, import("@trpc/server").TRPCUnsetMarker, import("@trpc/server").TRPCUnsetMarker, import("@trpc/server").TRPCUnsetMarker, import("@trpc/server").TRPCUnsetMarker, false>;
+export declare const publicProcedure: import("@trpc/server").TRPCProcedureBuilder<
+    Context,
+    object,
+    object,
+    import("@trpc/server").TRPCUnsetMarker,
+    import("@trpc/server").TRPCUnsetMarker,
+    import("@trpc/server").TRPCUnsetMarker,
+    import("@trpc/server").TRPCUnsetMarker,
+    false
+>;
+export declare const protectedProcedure: import("@trpc/server").TRPCProcedureBuilder<
+    Context,
+    object,
+    {
+        user: import("./context.ts").AuthUser;
+        req: Request;
+        resHeaders: Headers;
+        db: import("drizzle-orm/postgres-js").PostgresJsDatabase<typeof import("../db/schema/index.ts")> & {
+            $client: import("postgres").Sql<{}>;
+        };
+        sessionHash: string | null;
+        clientIp: string | undefined;
+    },
+    import("@trpc/server").TRPCUnsetMarker,
+    import("@trpc/server").TRPCUnsetMarker,
+    import("@trpc/server").TRPCUnsetMarker,
+    import("@trpc/server").TRPCUnsetMarker,
+    false
+>;
+export declare const adminProcedure: import("@trpc/server").TRPCProcedureBuilder<
+    Context,
+    object,
+    {
+        user: import("./context.ts").AuthUser;
+        req: Request;
+        resHeaders: Headers;
+        db: import("drizzle-orm/postgres-js").PostgresJsDatabase<typeof import("../db/schema/index.ts")> & {
+            $client: import("postgres").Sql<{}>;
+        };
+        sessionHash: string | null;
+        clientIp: string | undefined;
+    },
+    import("@trpc/server").TRPCUnsetMarker,
+    import("@trpc/server").TRPCUnsetMarker,
+    import("@trpc/server").TRPCUnsetMarker,
+    import("@trpc/server").TRPCUnsetMarker,
+    false
+>;
+export declare const staffProcedure: import("@trpc/server").TRPCProcedureBuilder<
+    Context,
+    object,
+    {
+        user: import("./context.ts").AuthUser;
+        req: Request;
+        resHeaders: Headers;
+        db: import("drizzle-orm/postgres-js").PostgresJsDatabase<typeof import("../db/schema/index.ts")> & {
+            $client: import("postgres").Sql<{}>;
+        };
+        sessionHash: string | null;
+        clientIp: string | undefined;
+    },
+    import("@trpc/server").TRPCUnsetMarker,
+    import("@trpc/server").TRPCUnsetMarker,
+    import("@trpc/server").TRPCUnsetMarker,
+    import("@trpc/server").TRPCUnsetMarker,
+    false
+>;
+export declare const operatorProcedure: import("@trpc/server").TRPCProcedureBuilder<
+    Context,
+    object,
+    {
+        user: import("./context.ts").AuthUser;
+        req: Request;
+        resHeaders: Headers;
+        db: import("drizzle-orm/postgres-js").PostgresJsDatabase<typeof import("../db/schema/index.ts")> & {
+            $client: import("postgres").Sql<{}>;
+        };
+        sessionHash: string | null;
+        clientIp: string | undefined;
+    },
+    import("@trpc/server").TRPCUnsetMarker,
+    import("@trpc/server").TRPCUnsetMarker,
+    import("@trpc/server").TRPCUnsetMarker,
+    import("@trpc/server").TRPCUnsetMarker,
+    false
+>;
+export declare const customerProcedure: import("@trpc/server").TRPCProcedureBuilder<
+    Context,
+    object,
+    {
+        user: import("./context.ts").AuthUser;
+        req: Request;
+        resHeaders: Headers;
+        db: import("drizzle-orm/postgres-js").PostgresJsDatabase<typeof import("../db/schema/index.ts")> & {
+            $client: import("postgres").Sql<{}>;
+        };
+        sessionHash: string | null;
+        clientIp: string | undefined;
+    },
+    import("@trpc/server").TRPCUnsetMarker,
+    import("@trpc/server").TRPCUnsetMarker,
+    import("@trpc/server").TRPCUnsetMarker,
+    import("@trpc/server").TRPCUnsetMarker,
+    false
+>;

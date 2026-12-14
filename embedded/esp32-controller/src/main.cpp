@@ -80,20 +80,21 @@ void loop()
   pollCardReaders();
   const bool wifiConnected = WiFi.status() == WL_CONNECTED;
   const bool brokerConnected = wifiConnected && mqttConnected();
+  const bool clockReady = mqttClockReady();
   static bool startupAnnounced = false;
-  if (brokerConnected && !startupAnnounced)
+  if (brokerConnected && clockReady && !startupAnnounced)
   {
     queueBeeps(4, SHORT_BEEP_MS);
     startupAnnounced = true;
   }
-  const uint32_t halfPeriodMs = !wifiConnected ? WIFI_HALF_PERIOD_MS : !brokerConnected ? MQTT_HALF_PERIOD_MS : 0;
+  const uint32_t halfPeriodMs = !wifiConnected ? WIFI_HALF_PERIOD_MS : (!brokerConnected || !clockReady) ? MQTT_HALF_PERIOD_MS : 0;
   static uint32_t lastHalfPeriodMs = POST_HALF_PERIOD_MS;
   if (statusLed && halfPeriodMs != lastHalfPeriodMs)
   {
     xTaskNotify(statusLed, halfPeriodMs, eSetValueWithOverwrite);
     lastHalfPeriodMs = halfPeriodMs;
   }
-  pollConnectionDisplay(wifiConnected, brokerConnected, mqttHasStarted());
+  pollConnectionDisplay(wifiConnected, brokerConnected, mqttHasStarted(), clockReady, mqttWaitingForTlsClock());
   pollBuzzer();
   pollMqttState();
   delay(2);

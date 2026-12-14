@@ -1,55 +1,55 @@
 {
-  "version": "7",
-  "dialect": "postgresql",
-  "entries": [
-    {
-      "idx": 0,
-      "version": "7",
-      "when": 1792565930659,
-      "tag": "0000_sour_callisto",
-      "breakpoints": true
-    },
-    {
-      "idx": 1,
-      "version": "7",
-      "when": 1792566420257,
-      "tag": "0001_outgoing_night_thrasher",
-      "breakpoints": true
-    },
-    {
-      "idx": 2,
-      "version": "7",
-      "when": 1792568241415,
-      "tag": "0002_spooky_mandroid",
-      "breakpoints": true
-    },
-    {
-      "idx": 3,
-      "version": "7",
-      "when": 1793893172067,
-      "tag": "0003_customer_role",
-      "breakpoints": true
-    },
-    {
-      "idx": 4,
-      "version": "7",
-      "when": 1793893366232,
-      "tag": "0004_user_phone",
-      "breakpoints": true
-    },
-    {
-      "idx": 5,
-      "version": "7",
-      "when": 1793893477213,
-      "tag": "0005_customer_vehicles",
-      "breakpoints": true
-    },
-    {
-      "idx": 6,
-      "version": "7",
-      "when": 1793894095818,
-      "tag": "0006_customer_wallet",
-      "breakpoints": true
-    }
-  ]
+    "version": "7",
+    "dialect": "postgresql",
+    "entries": [
+        {
+            "idx": 0,
+            "version": "7",
+            "when": 1792565930659,
+            "tag": "0000_sour_callisto",
+            "breakpoints": true
+        },
+        {
+            "idx": 1,
+            "version": "7",
+            "when": 1792566420257,
+            "tag": "0001_outgoing_night_thrasher",
+            "breakpoints": true
+        },
+        {
+            "idx": 2,
+            "version": "7",
+            "when": 1792568241415,
+            "tag": "0002_spooky_mandroid",
+            "breakpoints": true
+        },
+        {
+            "idx": 3,
+            "version": "7",
+            "when": 1793893172067,
+            "tag": "0003_customer_role",
+            "breakpoints": true
+        },
+        {
+            "idx": 4,
+            "version": "7",
+            "when": 1793893366232,
+            "tag": "0004_user_phone",
+            "breakpoints": true
+        },
+        {
+            "idx": 5,
+            "version": "7",
+            "when": 1793893477213,
+            "tag": "0005_customer_vehicles",
+            "breakpoints": true
+        },
+        {
+            "idx": 6,
+            "version": "7",
+            "when": 1793894095818,
+            "tag": "0006_customer_wallet",
+            "breakpoints": true
+        }
+    ]
 }

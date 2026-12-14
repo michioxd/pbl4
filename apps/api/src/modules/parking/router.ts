@@ -58,11 +58,31 @@ export const parkingRouter = router({
             await audit(ctx, "parking.save", "parking_lot", site.id);
             return { id: site.id };
         }),
-    addSpace: adminProcedure.input(z.object({zoneId:z.string().uuid(),code:z.string().trim().min(1).max(32),vehicleType:z.enum(["CAR","MOTORBIKE","TRUCK","BUS","OTHER"])})).mutation(({ctx,input}) => addSpace(ctx,input)),
-    removeSpace: adminProcedure.input(z.object({id:z.string().uuid()})).mutation(({ctx,input}) => removeSpace(ctx,input.id)),
+    addSpace: adminProcedure
+        .input(
+            z.object({
+                zoneId: z.string().uuid(),
+                code: z.string().trim().min(1).max(32),
+                vehicleType: z.enum(["CAR", "MOTORBIKE", "TRUCK", "BUS", "OTHER"]),
+            }),
+        )
+        .mutation(({ ctx, input }) => addSpace(ctx, input)),
+    removeSpace: adminProcedure
+        .input(z.object({ id: z.string().uuid() }))
+        .mutation(({ ctx, input }) => removeSpace(ctx, input.id)),
 
-    saveZone: adminProcedure.input(z.object({ id: z.string().uuid().optional(), name: z.string().trim().min(1).max(64), floor: z.number().int().min(-20).max(200) })).mutation(({ ctx, input }) => saveZone(ctx, input)),
-    removeZone: adminProcedure.input(z.object({ id: z.string().uuid() })).mutation(({ ctx, input }) => removeZone(ctx, input.id)),
+    saveZone: adminProcedure
+        .input(
+            z.object({
+                id: z.string().uuid().optional(),
+                name: z.string().trim().min(1).max(64),
+                floor: z.number().int().min(-20).max(200),
+            }),
+        )
+        .mutation(({ ctx, input }) => saveZone(ctx, input)),
+    removeZone: adminProcedure
+        .input(z.object({ id: z.string().uuid() }))
+        .mutation(({ ctx, input }) => removeZone(ctx, input.id)),
 
     pricingRules: staffProcedure.query(async ({ ctx }) => {
         const [site] = await ctx.db.select({ id: parkingLots.id }).from(parkingLots).limit(1);

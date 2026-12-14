@@ -5,7 +5,12 @@ import { gates, cameras, plateDetections } from "../../db/schema/index.ts";
 
 import { TRPCError } from "@trpc/server";
 import { cameraProvider } from "../../integrations/camera/provider.ts";
-import { detectionProvider, plateDetectionEventSchema, subscribePlatePreviews, type PlateDetectionEvent } from "../../integrations/ai/provider.ts";
+import {
+    detectionProvider,
+    plateDetectionEventSchema,
+    subscribePlatePreviews,
+    type PlateDetectionEvent,
+} from "../../integrations/ai/provider.ts";
 import { audit } from "../audit.ts";
 import { subscribeRfidProcess, type RfidProcessStatus } from "../sessions/rfid-events.ts";
 
@@ -13,38 +18,46 @@ import { getGateWorkflow, confirmExitPayment } from "../sessions/gate-workflow.t
 
 export const gatesRouter = router({
     confirmExitPayment: operatorProcedure
-        .input(z.object({ gateId: z.string().uuid(), sessionId: z.string().uuid(), feeVnd: z.number().int().nonnegative() }))
+        .input(
+            z.object({
+                gateId: z.string().uuid(),
+                sessionId: z.string().uuid(),
+                feeVnd: z.number().int().nonnegative(),
+            }),
+        )
         .mutation(({ ctx, input }) => confirmExitPayment({ ...input, userId: ctx.user.id })),
-    workflow: staffProcedure.input(z.object({ gateId: z.string().uuid(), direction: z.enum(["ENTRY", "EXIT"]) }))
+    workflow: staffProcedure
+        .input(z.object({ gateId: z.string().uuid(), direction: z.enum(["ENTRY", "EXIT"]) }))
         .query(({ ctx, input }) => getGateWorkflow(input.gateId, input.direction, ctx.db)),
-    rfidStatus: staffProcedure
-        .input(z.object({ gateId: z.string().uuid() }))
-        .subscription(async function* ({ input, signal }) {
-            const abortSignal = signal ?? new AbortController().signal;
-            const queue: RfidProcessStatus[] = [];
-            let wake: (() => void) | undefined;
-            const unsubscribe = subscribeRfidProcess((event) => {
-                if (event.gateId === input.gateId) {
-                    queue.push(event);
-                    wake?.();
-                }
-            });
-            const onAbort = () => wake?.();
-            abortSignal.addEventListener("abort", onAbort, { once: true });
-            try {
-                while (!abortSignal.aborted) {
-                    if (!queue.length) await new Promise<void>((resolve) => (wake = resolve));
-                    while (queue.length) {
-                        const event = queue.shift();
-                        if (event) yield event;
-                    }
-                }
-            } finally {
-                abortSignal.removeEventListener("abort", onAbort);
-                unsubscribe();
+    rfidStatus: staffProcedure.input(z.object({ gateId: z.string().uuid() })).subscription(async function* ({
+        input,
+        signal,
+    }) {
+        const abortSignal = signal ?? new AbortController().signal;
+        const queue: RfidProcessStatus[] = [];
+        let wake: (() => void) | undefined;
+        const unsubscribe = subscribeRfidProcess((event) => {
+            if (event.gateId === input.gateId) {
+                queue.push(event);
                 wake?.();
             }
-        }),
+        });
+        const onAbort = () => wake?.();
+        abortSignal.addEventListener("abort", onAbort, { once: true });
+        try {
+            while (!abortSignal.aborted) {
+                if (!queue.length) await new Promise<void>((resolve) => (wake = resolve));
+                while (queue.length) {
+                    const event = queue.shift();
+                    if (event) yield event;
+                }
+            }
+        } finally {
+            abortSignal.removeEventListener("abort", onAbort);
+            unsubscribe();
+            wake?.();
+        }
+    }),
     preview: staffProcedure.subscription(async function* ({ signal }) {
         const abortSignal = signal ?? new AbortController().signal;
         const queue: PlateDetectionEvent[] = [];
@@ -126,37 +139,35 @@ export const gatesRouter = router({
             await audit(ctx, "gate.save", "gate", gate.id);
             return gate;
         }),
-    cameras: staffProcedure
-        .input(z.object({ gateId: z.string().uuid().optional() }))
-        .query(async ({ ctx, input }) => {
-            if (input.gateId) {
-                const [gate] = await ctx.db.select({ type: gates.type }).from(gates).where(eq(gates.id, input.gateId));
-                const defaults = {
-                    ENTRY: {
-                        id: "40000000-0000-0000-0000-000000000001",
-                        name: "Camera cổng vào",
-                        providerCameraId: "camera-entry",
-                    },
-                    EXIT: {
-                        id: "40000000-0000-0000-0000-000000000002",
-                        name: "Camera cổng ra",
-                        providerCameraId: "camera-exit",
-                    },
-                } as const;
-                const fallback = gate?.type === "ENTRY" || gate?.type === "EXIT" ? defaults[gate.type] : undefined;
-                if (fallback) {
-                    await ctx.db
-                        .insert(cameras)
-                        .values({ ...fallback, gateId: input.gateId, isActive: true })
-                        .onConflictDoNothing({ target: cameras.id });
-                }
+    cameras: staffProcedure.input(z.object({ gateId: z.string().uuid().optional() })).query(async ({ ctx, input }) => {
+        if (input.gateId) {
+            const [gate] = await ctx.db.select({ type: gates.type }).from(gates).where(eq(gates.id, input.gateId));
+            const defaults = {
+                ENTRY: {
+                    id: "40000000-0000-0000-0000-000000000001",
+                    name: "Camera cổng vào",
+                    providerCameraId: "camera-entry",
+                },
+                EXIT: {
+                    id: "40000000-0000-0000-0000-000000000002",
+                    name: "Camera cổng ra",
+                    providerCameraId: "camera-exit",
+                },
+            } as const;
+            const fallback = gate?.type === "ENTRY" || gate?.type === "EXIT" ? defaults[gate.type] : undefined;
+            if (fallback) {
+                await ctx.db
+                    .insert(cameras)
+                    .values({ ...fallback, gateId: input.gateId, isActive: true })
+                    .onConflictDoNothing({ target: cameras.id });
             }
-            return ctx.db
-                .select()
-                .from(cameras)
-                .where(input.gateId ? eq(cameras.gateId, input.gateId) : undefined)
-                .limit(100);
-        }),
+        }
+        return ctx.db
+            .select()
+            .from(cameras)
+            .where(input.gateId ? eq(cameras.gateId, input.gateId) : undefined)
+            .limit(100);
+    }),
     stream: staffProcedure.input(z.object({ cameraId: z.string().uuid() })).query(async ({ ctx, input }) => {
         const [camera] = await ctx.db.select().from(cameras).where(eq(cameras.id, input.cameraId));
         if (!camera?.isActive) throw new TRPCError({ code: "NOT_FOUND", message: "Không tìm thấy camera hoạt động" });

@@ -46,12 +46,13 @@ describe("role separation", () => {
         expect(await call(callerFor(null), path)).toBe("UNAUTHORIZED");
     });
 
-    test.each(customerPaths.flatMap((path) => (["ADMIN", "OPERATOR", "VIEWER"] as const).map((role) => [role, path] as const)))(
-        "%s is forbidden from %s",
-        async (role, path) => {
-            expect(await call(callerFor(role), path)).toBe("FORBIDDEN");
-        },
-    );
+    test.each(
+        customerPaths.flatMap((path) =>
+            (["ADMIN", "OPERATOR", "VIEWER"] as const).map((role) => [role, path] as const),
+        ),
+    )("%s is forbidden from %s", async (role, path) => {
+        expect(await call(callerFor(role), path)).toBe("FORBIDDEN");
+    });
 
     test("an unlisted role cannot pass the operator allow-list", async () => {
         expect(await call(callerFor("CUSTOMER"), "devices.command")).toBe("FORBIDDEN");

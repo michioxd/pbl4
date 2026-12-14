@@ -14,7 +14,13 @@ const valid = {
     phone: "0912345678",
 };
 assert.deepEqual(validateRegisterForm(valid), {});
-assert.deepEqual(Object.keys(validateRegisterForm(emptyRegisterForm)).sort(), ["email", "fullName", "password", "phone", "username"]);
+assert.deepEqual(Object.keys(validateRegisterForm(emptyRegisterForm)).sort(), [
+    "email",
+    "fullName",
+    "password",
+    "phone",
+    "username",
+]);
 assert.ok(validateRegisterForm({ ...valid, password: "1234567", confirmPassword: "1234567" }).password);
 assert.ok(validateRegisterForm({ ...valid, confirmPassword: "khac" }).confirmPassword);
 assert.ok(validateRegisterForm({ ...valid, username: "có dấu" }).username);
@@ -41,7 +47,8 @@ assert.equal(errorMessage(new Error("Email đã được sử dụng")), "Email 
 const app = readFileSync(new URL("../src/app/App.tsx", import.meta.url), "utf8");
 const customerBranch = app.slice(app.indexOf('role === "CUSTOMER"'), app.indexOf("<DashboardLayout"));
 assert.ok(customerBranch.includes("<CustomerLayout"));
-for (const path of ["/me", "/me/vehicles", "/me/wallet", "/me/history"]) assert.ok(customerBranch.includes(`path="${path}"`));
+for (const path of ["/me", "/me/vehicles", "/me/wallet", "/me/history"])
+    assert.ok(customerBranch.includes(`path="${path}"`));
 assert.ok(customerBranch.includes('<Navigate to="/me" replace />'));
 assert.ok(!customerBranch.includes('path="/admin"'));
 console.log("Customer form, wallet and routing checks passed.");

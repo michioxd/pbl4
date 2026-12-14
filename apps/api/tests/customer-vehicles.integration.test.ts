@@ -25,8 +25,14 @@ test.skipIf(!enabled)("customers manage only their own vehicles and sessions", a
         expect(row!.ownerName).toBe(a.fullName);
 
         // A client-supplied owner is ignored.
-        const spoof = await alice.customer.addVehicle({ licensePlate: p2, vehicleType: "CAR", ownerUserId: b.id } as never);
-        expect((await db.select().from(schema.vehicles).where(eq(schema.vehicles.id, spoof.id)))[0]!.ownerUserId).toBe(a.id);
+        const spoof = await alice.customer.addVehicle({
+            licensePlate: p2,
+            vehicleType: "CAR",
+            ownerUserId: b.id,
+        } as never);
+        expect((await db.select().from(schema.vehicles).where(eq(schema.vehicles.id, spoof.id)))[0]!.ownerUserId).toBe(
+            a.id,
+        );
         expect(await bob.customer.myVehicles()).toHaveLength(0);
         expect(await alice.customer.myVehicles()).toHaveLength(2);
         expect(Object.keys((await alice.customer.myVehicles())[0]!)).not.toContain("notes");
@@ -42,7 +48,9 @@ test.skipIf(!enabled)("customers manage only their own vehicles and sessions", a
             .catch((error) => error);
         expect(refused.code).toBe("CONFLICT");
         expect(refused.message).not.toContain(a.fullName);
-        await expect(alice.customer.addVehicle({ licensePlate: "KHONGHOPLE", vehicleType: "CAR" })).rejects.toMatchObject({
+        await expect(
+            alice.customer.addVehicle({ licensePlate: "KHONGHOPLE", vehicleType: "CAR" }),
+        ).rejects.toMatchObject({
             code: "BAD_REQUEST",
         });
         const raced = await Promise.allSettled([
@@ -53,7 +61,9 @@ test.skipIf(!enabled)("customers manage only their own vehicles and sessions", a
         expect((raced.find((r) => r.status === "rejected") as PromiseRejectedResult).reason.code).toBe("CONFLICT");
 
         await alice.customer.updateVehicle(update);
-        expect((await db.select().from(schema.vehicles).where(eq(schema.vehicles.id, added.id)))[0]!.vehicleType).toBe("MOTORBIKE");
+        expect((await db.select().from(schema.vehicles).where(eq(schema.vehicles.id, added.id)))[0]!.vehicleType).toBe(
+            "MOTORBIKE",
+        );
 
         // Sessions match on vehicle_id only: a visitor session with the same plate text stays private.
         const [lot] = await db.select().from(schema.parkingLots).limit(1);
@@ -75,14 +85,21 @@ test.skipIf(!enabled)("customers manage only their own vehicles and sessions", a
 
         // Parked vehicles are locked; finished ones are hidden, not deleted, and keep history and tags.
         await expect(alice.customer.removeVehicle({ id: added.id })).rejects.toMatchObject({ code: "CONFLICT" });
-        await db.update(schema.parkingSessions).set({ status: "COMPLETED" }).where(eq(schema.parkingSessions.id, active));
+        await db
+            .update(schema.parkingSessions)
+            .set({ status: "COMPLETED" })
+            .where(eq(schema.parkingSessions.id, active));
         await db.insert(schema.rfidTags).values({ vehicleId: added.id, tagCode: `TAG${stamp}` });
-        await expect(alice.customer.updateVehicle({ ...update, licensePlate: p5 })).rejects.toMatchObject({ code: "CONFLICT" });
+        await expect(alice.customer.updateVehicle({ ...update, licensePlate: p5 })).rejects.toMatchObject({
+            code: "CONFLICT",
+        });
         await alice.customer.removeVehicle({ id: added.id });
         expect((await alice.customer.myVehicles()).some((v) => v.id === added.id)).toBe(false);
         expect((await alice.customer.mySessions({})).total).toBe(1);
         expect(await db.select().from(schema.rfidTags).where(eq(schema.rfidTags.vehicleId, added.id))).toHaveLength(1);
-        await expect(bob.customer.addVehicle({ licensePlate: p3, vehicleType: "CAR" })).rejects.toMatchObject({ code: "CONFLICT" });
+        await expect(bob.customer.addVehicle({ licensePlate: p3, vehicleType: "CAR" })).rejects.toMatchObject({
+            code: "CONFLICT",
+        });
         await alice.customer.addVehicle({ licensePlate: p3, vehicleType: "CAR" });
         expect((await alice.customer.myVehicles()).some((v) => v.id === added.id)).toBe(true);
 

@@ -17,7 +17,11 @@ function clientKey(username: string): string {
     return username.toLowerCase();
 }
 
-function checkRateLimit(key: string, store = failures, message = "Thử đăng nhập quá nhiều lần, vui lòng thử lại sau"): void {
+function checkRateLimit(
+    key: string,
+    store = failures,
+    message = "Thử đăng nhập quá nhiều lần, vui lòng thử lại sau",
+): void {
     const now = Date.now();
     const entry = store.get(key);
     if (!entry || entry.resetAt <= now) return;
@@ -77,9 +81,17 @@ export const authRouter = router({
         const [taken] = await ctx.db
             .select({ username: users.username })
             .from(users)
-            .where(or(sql`lower(${users.username}) = ${input.username.toLowerCase()}`, sql`lower(${users.email}) = ${input.email}`))
+            .where(
+                or(
+                    sql`lower(${users.username}) = ${input.username.toLowerCase()}`,
+                    sql`lower(${users.email}) = ${input.email}`,
+                ),
+            )
             .limit(1);
-        if (taken) throw duplicateAccount(taken.username.toLowerCase() === input.username.toLowerCase() ? "username" : "email");
+        if (taken)
+            throw duplicateAccount(
+                taken.username.toLowerCase() === input.username.toLowerCase() ? "username" : "email",
+            );
         const passwordHash = await bcrypt.hash(input.password, 12);
         const token = randomBytes(32).toString("base64url");
         const expiresAt = new Date(Date.now() + SESSION_DURATION_SECONDS * 1000);

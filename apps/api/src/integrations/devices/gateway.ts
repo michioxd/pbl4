@@ -58,7 +58,14 @@ const deviceRegistrationSchema = z.object({
         )
         .max(512),
     barriers: z.array(z.enum(["ENTRY", "EXIT"])).default([]),
-    rfid: z.object({ readers: z.array(z.enum(["ENTRY", "EXIT"])).min(1).max(2) }).optional(),
+    rfid: z
+        .object({
+            readers: z
+                .array(z.enum(["ENTRY", "EXIT"]))
+                .min(1)
+                .max(2),
+        })
+        .optional(),
     display: z.object({ type: z.literal("LCD1602") }).optional(),
 });
 
@@ -85,10 +92,12 @@ const deviceEventSchema = z.object({
     payload: z.record(z.unknown()),
 });
 
-const rfidReadSchema = z.object({
-    uid: z.string().regex(/^(?:[0-9A-F]{2}){2,32}$/i),
-    direction: z.enum(["ENTRY", "EXIT"]),
-}).strict();
+const rfidReadSchema = z
+    .object({
+        uid: z.string().regex(/^(?:[0-9A-F]{2}){2,32}$/i),
+        direction: z.enum(["ENTRY", "EXIT"]),
+    })
+    .strict();
 
 const commandAckSchema = z.object({
     commandId: z.string().uuid(),
@@ -96,6 +105,8 @@ const commandAckSchema = z.object({
     status: z.enum(["ACCEPTED", "REJECTED", "COMPLETED", "ERROR"]),
     message: z.string().max(512).optional(),
 });
+
+const clockNonce = /^[0-9a-f]{32}$/;
 
 export interface DeviceGateway {
     getDeviceStatus(deviceId: string): Promise<DeviceStatus>;
@@ -144,6 +155,7 @@ export class MqttDeviceGateway implements DeviceGateway {
                 `${this.prefix}/device/+/events`,
                 `${this.prefix}/device/+/command-ack`,
                 `${this.prefix}/device/+/availability`,
+                `${this.prefix}/device/+/time-request`,
             ];
             void Promise.all(topics.map((topic) => this.client.subscribeAsync(topic, { qos: 1 })))
                 .then(() => {
@@ -308,17 +320,31 @@ export class MqttDeviceGateway implements DeviceGateway {
     }
 
     private async handleMessage(topic: string, raw: Buffer, retained = false): Promise<void> {
+        const [prefix, scope, deviceId, kind, ...rest] = topic.split("/");
+        if (prefix !== this.prefix || scope !== "device" || !deviceId || !kind || rest.length) return;
+        if (kind === "time-request") {
+            if (
+                retained ||
+                raw.length !== 32 ||
+                !clockNonce.test(raw.toString("latin1")) ||
+                !z.string().uuid().safeParse(deviceId).success
+            )
+                return;
+            await this.client.publishAsync(
+                `${this.prefix}/device/${deviceId}/time-response`,
+                JSON.stringify({ nonce: raw.toString("ascii"), epochMs: Date.now() }),
+                { qos: 1, retain: false },
+            );
+            return;
+        }
         console.log(`[MQTT] IoT message received: ${topic} ${raw.toString("utf8")}`);
-        const parts = topic.split("/");
-        const kind = parts.at(-1);
-        if (!parts[0] || parts[0] !== this.prefix || parts[1] !== "device" || !parts[2] || !kind) return;
         if (kind === "availability") {
             const availability = raw.toString("utf8").trim().replace(/^"|"$/g, "");
             if (availability !== "online" && availability !== "offline") {
                 console.error("[MQTT] invalid availability:", availability);
                 return;
             }
-            if (availability === "offline" || !retained) this.welcomed.delete(parts[2]);
+            if (availability === "offline" || !retained) this.welcomed.delete(deviceId);
             await db
                 .update(devices)
                 .set({
@@ -326,8 +352,8 @@ export class MqttDeviceGateway implements DeviceGateway {
                     lastSeenAt: availability === "online" ? new Date() : undefined,
                     updatedAt: new Date(),
                 })
-                .where(eq(devices.id, parts[2]));
-            this.publishUpdate(parts[2], availability === "online" ? "ONLINE" : "OFFLINE", "availability");
+                .where(eq(devices.id, deviceId));
+            this.publishUpdate(deviceId, availability === "online" ? "ONLINE" : "OFFLINE", "availability");
             return;
         }
         let value: unknown;
@@ -460,13 +486,14 @@ export class MqttDeviceGateway implements DeviceGateway {
                 console.error("[MQTT] invalid device event:", event.error.message);
                 return;
             }
-            if (retained || event.data.deviceId !== parts[2]) return;
+            if (retained || event.data.deviceId !== deviceId) return;
             const scan = event.data.type === "rfid.read" ? rfidReadSchema.safeParse(event.data.payload) : undefined;
             if (scan) {
                 const now = Date.now();
                 const occurredAt = Date.parse(event.data.occurredAt);
                 const readers = this.snapshots.get(event.data.deviceId)?.rfid?.readers;
-                if (!scan.success || !readers?.includes(scan.data.direction) || Math.abs(now - occurredAt) > 3000) return;
+                if (!scan.success || !readers?.includes(scan.data.direction) || Math.abs(now - occurredAt) > 3000)
+                    return;
                 const eventKey = `${event.data.deviceId}:${event.data.eventId}`;
                 for (const [key, expires] of this.rfidEvents) if (expires <= now) this.rfidEvents.delete(key);
                 if (this.rfidEvents.has(eventKey)) return;
@@ -492,8 +519,13 @@ export class MqttDeviceGateway implements DeviceGateway {
             this.publishUpdate(event.data.deviceId, "ONLINE", "event");
 
             if (scan?.success) {
-                await handleGateRfid({ ...scan.data, deviceId: event.data.deviceId, scannedAt: Date.parse(event.data.occurredAt) })
-                    .catch((error) => console.warn("[MQTT] RFID scan refused:", error instanceof Error ? error.message : error));
+                await handleGateRfid({
+                    ...scan.data,
+                    deviceId: event.data.deviceId,
+                    scannedAt: Date.parse(event.data.occurredAt),
+                }).catch((error) =>
+                    console.warn("[MQTT] RFID scan refused:", error instanceof Error ? error.message : error),
+                );
             }
             return;
         }

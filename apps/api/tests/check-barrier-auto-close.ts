@@ -15,9 +15,12 @@ const database = {
     select: () => ({
         from: (table: unknown) => ({
             where: () => {
-                const rows = table === devices
-                    ? [{ id: deviceId, gateId, capabilities: ["barrier.open", "barrier.close"] }]
-                    : preferences ? [{ value: preferences }] : [];
+                const rows =
+                    table === devices
+                        ? [{ id: deviceId, gateId, capabilities: ["barrier.open", "barrier.close"] }]
+                        : preferences
+                          ? [{ value: preferences }]
+                          : [];
                 return Object.assign(Promise.resolve(rows), { limit: async () => rows });
             },
         }),
@@ -38,7 +41,9 @@ try {
         timers.set(++nextTimer, { callback, ms });
         return nextTimer;
     }) as unknown as typeof setTimeout;
-    globalThis.clearTimeout = ((timer: number) => { timers.delete(timer); }) as unknown as typeof clearTimeout;
+    globalThis.clearTimeout = ((timer: number) => {
+        timers.delete(timer);
+    }) as unknown as typeof clearTimeout;
 
     for (const direction of ["ENTRY", "EXIT"] as const) {
         for (const value of [undefined, {}, { entryBarrierAutoCloseSeconds: 7, exitBarrierAutoCloseSeconds: 9 }]) {
@@ -46,11 +51,18 @@ try {
             await openBarrier(database, undefined, gateId, direction, crypto.randomUUID());
             assert.equal(timers.size, 1);
             const [id, timer] = [...timers][0]!;
-            assert.equal(timer.ms, value && "entryBarrierAutoCloseSeconds" in value ? (direction === "ENTRY" ? 7000 : 9000) : 5000);
+            assert.equal(
+                timer.ms,
+                value && "entryBarrierAutoCloseSeconds" in value ? (direction === "ENTRY" ? 7000 : 9000) : 5000,
+            );
             timers.delete(id);
             timer.callback();
             assert.equal(commands.at(-1)?.capability, "barrier.close");
-            assert.equal(commands.at(-1)?.deviceId, commands.at(-2)?.deviceId, "close must target the device that opened");
+            assert.equal(
+                commands.at(-1)?.deviceId,
+                commands.at(-2)?.deviceId,
+                "close must target the device that opened",
+            );
             assert.deepEqual(commands.at(-1)?.payload, { barrier: direction });
         }
         preferences = { entryBarrierAutoCloseSeconds: 0, exitBarrierAutoCloseSeconds: 0 };

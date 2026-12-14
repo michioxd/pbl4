@@ -80,7 +80,11 @@ export function ParkedVehiclesPage({ canWrite }: { canWrite: boolean }) {
 
     return (
         <Page title="Xe đang trong bãi" description="Theo dõi xe đang đỗ và xử lý xe ra thủ công.">
-            {success && <Alert severity="success" onClose={() => setSuccess(undefined)}>{success}</Alert>}
+            {success && (
+                <Alert severity="success" onClose={() => setSuccess(undefined)}>
+                    {success}
+                </Alert>
+            )}
             <TextField
                 size="small"
                 label="Tìm biển số xe"
@@ -131,11 +135,23 @@ export function ParkedVehiclesPage({ canWrite }: { canWrite: boolean }) {
                 <DialogTitle>{confirming ? "Xác nhận xe ra thủ công" : "Chi tiết xe đang đỗ"}</DialogTitle>
                 <DialogContent>
                     <Stack spacing={2} sx={{ pt: 1 }}>
-                        <Typography><strong>Biển số:</strong> {selected?.licensePlate ?? "—"}</Typography>
-                        <Typography><strong>Loại xe:</strong> {selected ? labels[selected.vehicleType] ?? selected.vehicleType : "—"}</Typography>
-                        <Typography><strong>Vị trí:</strong> {[selected?.spaceCode, selected?.zoneName].filter(Boolean).join(" · ") || "—"}</Typography>
-                        <Typography><strong>Giờ vào:</strong> {dateTime(selected?.entryTime)}</Typography>
-                        <Typography><strong>Phí tạm tính:</strong> {quote.data ? money(quote.data.feeVnd) : "Đang tính…"}</Typography>
+                        <Typography>
+                            <strong>Biển số:</strong> {selected?.licensePlate ?? "—"}
+                        </Typography>
+                        <Typography>
+                            <strong>Loại xe:</strong>{" "}
+                            {selected ? (labels[selected.vehicleType] ?? selected.vehicleType) : "—"}
+                        </Typography>
+                        <Typography>
+                            <strong>Vị trí:</strong>{" "}
+                            {[selected?.spaceCode, selected?.zoneName].filter(Boolean).join(" · ") || "—"}
+                        </Typography>
+                        <Typography>
+                            <strong>Giờ vào:</strong> {dateTime(selected?.entryTime)}
+                        </Typography>
+                        <Typography>
+                            <strong>Phí tạm tính:</strong> {quote.data ? money(quote.data.feeVnd) : "Đang tính…"}
+                        </Typography>
                         <QueryState pending={quote.isPending} error={quote.error} retry={quote.refetch} />
                         {confirming && (
                             <>
@@ -148,9 +164,13 @@ export function ParkedVehiclesPage({ canWrite }: { canWrite: boolean }) {
                                     error={!!gates.error}
                                     helperText={gates.error?.message}
                                 >
-                                    {gates.data?.items.filter((gate) => gate.type === "EXIT" || gate.type === "BOTH").map((gate) => (
-                                        <MenuItem key={gate.id} value={gate.id}>{gate.name}</MenuItem>
-                                    ))}
+                                    {gates.data?.items
+                                        .filter((gate) => gate.type === "EXIT" || gate.type === "BOTH")
+                                        .map((gate) => (
+                                            <MenuItem key={gate.id} value={gate.id}>
+                                                {gate.name}
+                                            </MenuItem>
+                                        ))}
                                 </TextField>
                                 <TextField
                                     required
@@ -160,14 +180,23 @@ export function ParkedVehiclesPage({ canWrite }: { canWrite: boolean }) {
                                     error={reason.length > 0 && reason.trim().length < 3}
                                     helperText="Nhập ít nhất 3 ký tự."
                                 />
-                                <TextField select label="Trạng thái thanh toán" value={paymentStatus} onChange={(event) => setPaymentStatus(event.target.value as PaymentStatus)}>
+                                <TextField
+                                    select
+                                    label="Trạng thái thanh toán"
+                                    value={paymentStatus}
+                                    onChange={(event) => setPaymentStatus(event.target.value as PaymentStatus)}
+                                >
                                     <MenuItem value="PAID">Đã thu tiền mặt thủ công</MenuItem>
                                     <MenuItem value="UNPAID">Chưa thanh toán — tiếp tục lưu nợ</MenuItem>
                                 </TextField>
                                 {paymentStatus === "PAID" ? (
-                                    <Alert severity="info">Thao tác này ghi nhận tiền mặt thủ công, không phải thanh toán qua nhà cung cấp.</Alert>
+                                    <Alert severity="info">
+                                        Thao tác này ghi nhận tiền mặt thủ công, không phải thanh toán qua nhà cung cấp.
+                                    </Alert>
                                 ) : (
-                                    <Alert severity="warning">Xe được xác nhận ra nhưng khoản nợ vẫn được lưu để xử lý sau.</Alert>
+                                    <Alert severity="warning">
+                                        Xe được xác nhận ra nhưng khoản nợ vẫn được lưu để xử lý sau.
+                                    </Alert>
                                 )}
                                 {manualExit.error && <Alert severity="error">{manualExit.error.message}</Alert>}
                             </>

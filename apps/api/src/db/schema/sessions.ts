@@ -1,5 +1,17 @@
 import { sql } from "drizzle-orm";
-import { pgTable, uuid, varchar, text, integer, boolean, timestamp, pgEnum, jsonb, check, uniqueIndex } from "drizzle-orm/pg-core";
+import {
+    pgTable,
+    uuid,
+    varchar,
+    text,
+    integer,
+    boolean,
+    timestamp,
+    pgEnum,
+    jsonb,
+    check,
+    uniqueIndex,
+} from "drizzle-orm/pg-core";
 import { vehicles } from "./vehicles.ts";
 import { gates } from "./gates.ts";
 import { parkingLots, parkingSpaces, pricingRules, vehicleTypeEnum } from "./parking.ts";
@@ -81,6 +93,8 @@ export const walletTransactions = pgTable(
         check("wallet_transactions_balance_non_negative", sql`${table.balanceAfterVnd} >= 0`),
         uniqueIndex("wallet_transactions_user_idempotency").on(table.userId, table.idempotencyKey),
         // Last line of defence against charging one session twice.
-        uniqueIndex("wallet_transactions_one_charge_per_session").on(table.sessionId).where(sql`${table.type} = 'CHARGE'`),
+        uniqueIndex("wallet_transactions_one_charge_per_session")
+            .on(table.sessionId)
+            .where(sql`${table.type} = 'CHARGE'`),
     ],
 );

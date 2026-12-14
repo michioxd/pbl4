@@ -21,10 +21,12 @@ export declare function freeSlots(lotId: string, database?: DB): Promise<number>
 export declare function getGateWorkflow(gateId: string, direction: Direction, database?: DB): Promise<GateWorkflow>;
 export declare function refreshIdleDisplays(deviceId?: string): Promise<boolean>;
 export declare function handleGateDetection(input: DetectorWireEvent): Promise<void>;
-export declare function handleGateRfid(input: Omit<HandleRfidScanInput, "detection" | "confirmation" | "gateId"> & {
-    gateId?: string;
-    scannedAt?: number;
-}): Promise<import("./rfid-service.ts").HandleRfidScanResult>;
+export declare function handleGateRfid(
+    input: Omit<HandleRfidScanInput, "detection" | "confirmation" | "gateId"> & {
+        gateId?: string;
+        scannedAt?: number;
+    },
+): Promise<import("./rfid-service.ts").HandleRfidScanResult>;
 export declare function confirmExitPayment(input: {
     gateId: string;
     sessionId: string;

@@ -137,7 +137,11 @@ export function VehiclesPage({ canWrite }: { canWrite: boolean }) {
                     columns={[
                         {
                             label: "Biển số xe",
-                            render: (v) => <Button startIcon={<VisibilityIcon />} onClick={() => setDetailId(v.id)}>{v.licensePlate}</Button>,
+                            render: (v) => (
+                                <Button startIcon={<VisibilityIcon />} onClick={() => setDetailId(v.id)}>
+                                    {v.licensePlate}
+                                </Button>
+                            ),
                         },
                         { label: "Loại xe", render: (v) => labels[v.vehicleType] },
                         { label: "Chủ xe", render: (v) => v.ownerName || "Chưa cung cấp" },

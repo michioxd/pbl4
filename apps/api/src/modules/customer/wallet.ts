@@ -102,10 +102,7 @@ export async function chargeSessionFromWallet(
     return { outcome: "PAID", paymentId: payment!.id };
 }
 
-const replayTopUp = (
-    existing: { id: string; amountVnd: number; balanceAfterVnd: number },
-    amountVnd: number,
-) => {
+const replayTopUp = (existing: { id: string; amountVnd: number; balanceAfterVnd: number }, amountVnd: number) => {
     if (existing.amountVnd !== amountVnd)
         throw new TRPCError({ code: "CONFLICT", message: "Mã giao dịch đã được dùng cho số tiền khác" });
     return { transactionId: existing.id, balanceVnd: existing.balanceAfterVnd, duplicate: true };

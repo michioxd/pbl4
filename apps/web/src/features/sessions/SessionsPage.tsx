@@ -254,7 +254,8 @@ export function SessionsPage({ canWrite, history = false }: { canWrite: boolean;
                                                 Xác nhận ra
                                             </Button>
                                         )}
-                                        {(s.status === "AWAITING_PAYMENT" || (s.status === "COMPLETED" && s.paymentStatus === "UNPAID")) && (
+                                        {(s.status === "AWAITING_PAYMENT" ||
+                                            (s.status === "COMPLETED" && s.paymentStatus === "UNPAID")) && (
                                             <Button
                                                 startIcon={<PaymentsIcon />}
                                                 onClick={() => {

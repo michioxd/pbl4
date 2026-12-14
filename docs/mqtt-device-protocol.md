@@ -45,6 +45,8 @@ pbl4/device/{deviceId}/events
 pbl4/device/{deviceId}/commands
 pbl4/device/{deviceId}/command-ack
 pbl4/device/{deviceId}/availability
+pbl4/device/{deviceId}/time-request
+pbl4/device/{deviceId}/time-response
 ```
 
 | Topic | Direction | QoS | Retained |
@@ -55,12 +57,21 @@ pbl4/device/{deviceId}/availability
 | `commands` | API -> ESP32 | 1 | no |
 | `command-ack` | ESP32 -> API | 1 | no |
 | `availability` | both/LWT | 1 | yes |
+| `time-request` | ESP32 -> API | 1 | no |
+| `time-response` | API -> ESP32 | 1 | no |
 
-The ESP32 must publish `availability=online` after MQTT connect and configure
-the broker Last Will as `availability=offline`.
+The ESP32 announces `availability=online`, registration and state only after
+it has a usable UTC clock. Its broker Last Will remains `availability=offline`.
 
-ESP32 phải publish `availability=online` sau khi kết nối MQTT và cấu hình Last
-Will của broker là `availability=offline`.
+After subscribing, the ESP32 sends a fresh 32-character lowercase hex nonce
+in `time-request`. The API replies on `time-response` with
+`{"nonce":"<same nonce>","epochMs":<server UTC milliseconds>}`. The ESP32 ignores
+retained, unmatched, and late replies. It retries every 1.5 seconds until it
+gets a usable sample, samples again every minute and on MQTT reconnect, and
+keeps its running clock if a later sample is missed. After the initial sync,
+corrections never step the clock backwards. With broker ACLs, let the
+controller write `time-request` and read `time-response` for its own UUID;
+only the API should publish replies.
 
 ## 3. Registration / Đăng ký controller
 
@@ -212,6 +223,7 @@ barrier.status     payload: { barrier?: "ENTRY" | "EXIT" }
 display.show_message
                    payload: { line1: string, line2: string, durationMs?: number }
 buzzer.beep        payload: { count?: number, durationMs?: number }
+ping              payload: {}
 ```
 
 LCD 1602 messages must be limited to 16 characters per line. The ESP32 must
@@ -232,8 +244,9 @@ ACK:
 
 Use `ACCEPTED` when the command passed validation and started, `COMPLETED`
 after the limit switch confirms completion, `REJECTED` for an unsafe/invalid
-request, and `ERROR` for a hardware fault. Duplicate `commandId` must return
-the original result without repeating the physical action.
+request, and `ERROR` for a hardware fault. Duplicate journaled `commandId`s
+return the stored ACK without repeating the physical action. `ping` and
+`barrier.status` are answered from current state without using the journal.
 
 ## 7. ESP32 safety rules / Quy tắc an toàn ESP32
 
@@ -292,8 +305,20 @@ and `parking/events/*` topics entirely.
 Native ESP-MQTT and cJSON bundled with the ESP32 platform supply QoS 1,
 JSON parsing, reconnect, and verified TLS; PubSubClient is not used. Every
 connect republishes registration, state, online availability, and cached ACKs.
-SNTP must synchronize UTC before commands can execute or events can be emitted;
-`expiresAt` must be UTC ISO-8601 with seconds and optional three-digit milliseconds.
+Update and restart the API before flashing the ESP32; both must use the same
+MQTT broker and topic prefix. With `mqtt://` on a trusted demo LAN, the ESP32
+uses the API host's clock through MQTT; no Internet, public NTP or additional
+port is required. Set the API host's clock accurately before the demo.
+For `mqtts://`, set `MQTT_TLS_NTP_SERVER` to a reachable NTP server (a LAN IP
+works offline); TLS needs UTC before it can verify the broker certificate.
+
+LCD `DONG BO GIO` means the broker is reachable but the device is waiting
+for a valid API clock response; check that the updated API is running in MQTT
+mode. `DONG BO GIO TLS` means it is waiting for the configured NTP server
+before TLS can connect. `DANG DOI SERVER` means time is ready and the LCD is
+waiting for the backend welcome message. Before clock sync, timed commands and
+events are not executed/emitted; `expiresAt` must be UTC ISO-8601 with seconds
+and optional three-digit milliseconds.
 
 Set `BARRIER_BENCH_TEST` to `0` in `config.local.h` before connecting real
 actuators. The existing default `1` is for an isolated bench servo only: it
@@ -315,6 +340,11 @@ is no controller-side automatic closing after an open command or serial bypass.
 
 The servo signal pins are GPIO13 (ENTRY) and GPIO14 (EXIT). Power both servos
 from a separate supply sized for the hardware, with ground shared with the ESP32.
+Default servo angles (open / closed): ENTRY `0° / 90°`, EXIT `90° / 0°`.
+If the horn mounting differs, disconnect the barrier arm before calibrating.
+Override `ENTRY_SERVO_OPEN_ANGLE`, `ENTRY_SERVO_CLOSED_ANGLE`,
+`EXIT_SERVO_OPEN_ANGLE`, or `EXIT_SERVO_CLOSED_ANGLE` in `config.local.h`
+with angles in the range 0–180°. The startup check uses the same positions.
 
 Parking inputs are explicitly mapped with `PARKING_SLOTS` and debounced for
 200 ms; none are configured by default. Gate IR inputs are not parking slots.
@@ -441,8 +471,11 @@ reached in time.
 The command journal keeps 32 results in NVS across reconnects/reboots. Duplicate
 IDs replay their latest ACK without repeating an action. Pending commands
 interrupted by reboot become `ERROR`. Results can be reclaimed only after
-expiry, when a replay is no longer executable; a full journal rejects new
-commands. Changing NVS/erasing flash clears this protection. The native QoS 1
+expiry, when a replay is no longer executable; an in-progress command keeps
+its slot until it finishes. Of the 32 slots, 8 are reserved for barrier
+open/close, so LCD and buzzer commands cannot fill them. When all eligible
+slots are occupied, send a new command after a slot expires. Changing NVS or
+erasing flash clears replay protection. The native QoS 1
 outbox is RAM-only and bounded at approximately 32 KiB: offline events are not
 persisted; the latest retained state is republished on reconnection. Add durable
 event storage if lossless offline history is required. Boot assertions exercise

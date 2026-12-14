@@ -1,25 +1,34 @@
 #include "mqtt-link.h"
 #include "barriers.h"
 #include "board.h"
+#include "clock-sync.h"
 #include "commands.h"
 #include "display.h"
 #include "inputs.h"
 #include "protocol.h"
 #include <WiFi.h>
+#include <esp_netif_sntp.h>
 #include <mqtt_client.h>
-#include <time.h>
+#include <sys/time.h>
 
 namespace
 {
 constexpr const char *FIRMWARE_VERSION = "3.0.0";
 constexpr size_t MAX_COMMAND_BYTES = 2048;
 esp_mqtt_client_handle_t mqtt = nullptr;
-QueueHandle_t commands;
+struct Incoming
+{
+  bool clockReply;
+  char text[MAX_COMMAND_BYTES + 1];
+};
+QueueHandle_t incomingQueue;
 EventGroupHandle_t connection;
-bool mqttStarted = false;
-constexpr EventBits_t CONNECTED = BIT0, ANNOUNCE = BIT1;
+bool mqttStarted = false, waitingForTlsClock = false, clockReady = false;
+constexpr EventBits_t CONNECTED = BIT0, ANNOUNCE = BIT1, RESYNC = BIT2;
+ClockSync clockSync;
 char deviceId[37];
 String baseTopic;
+String commandTopic, clockResponseTopic;
 bool stateDirty = true;
 uint32_t lastStateAt = 0;
 
@@ -74,32 +83,70 @@ void state()
   stateDirty = !publishJson("state", json, true);
 }
 
+void handleClockReply(const char *text)
+{
+  cJSON *json = cJSON_ParseWithOpts(text, nullptr, true);
+  const cJSON *epoch = cJSON_GetObjectItemCaseSensitive(json, "epochMs");
+  const uint32_t tick = millis();
+  const int64_t estimate = cJSON_IsNumber(epoch) ? clockSync.estimate(stringValue(json, "nonce"), epoch->valuedouble, tick) : 0;
+  cJSON_Delete(json);
+  if (!estimate)
+    return;
+
+  const int64_t delta = estimate - nowMs();
+  // Bootstrap before admitting commands. Once ready, never step backwards.
+  const bool stepClock = !clockReady || delta > 1000;
+  const int64_t adjustment = stepClock ? estimate : delta;
+  const timeval time{time_t(adjustment / 1000), suseconds_t(adjustment % 1000 * 1000)};
+  if ((stepClock ? settimeofday(&time, nullptr) : adjtime(&time, nullptr)) != 0)
+  {
+    Serial.println("Cannot apply time from MQTT server");
+    return;
+  }
+  if (!clockReady)
+    Serial.println("Clock synchronized with MQTT server");
+  clockReady = true;
+  clockSync.synced(tick);
+}
+
+bool matchesTopic(const esp_mqtt_event_t &e, const String &topic)
+{
+  return e.topic_len == int(topic.length()) && !memcmp(e.topic, topic.c_str(), e.topic_len);
+}
+
 void mqttEvent(void *, esp_event_base_t, int32_t eventId, void *data)
 {
   auto e = static_cast<esp_mqtt_event_handle_t>(data);
   if (eventId == MQTT_EVENT_CONNECTED)
   {
-    esp_mqtt_client_subscribe(mqtt, (baseTopic + "commands").c_str(), 1);
+    const esp_mqtt_topic_t topics[] = {{commandTopic.c_str(), 1}, {clockResponseTopic.c_str(), 1}};
+    if (esp_mqtt_client_subscribe_multiple(mqtt, topics, 2) < 0)
+      Serial.println("Cannot subscribe to MQTT controller topics");
   }
   else if (eventId == MQTT_EVENT_SUBSCRIBED)
   {
-    xEventGroupSetBits(connection, CONNECTED | ANNOUNCE);
+    if (e->error_handle && e->error_handle->error_type == MQTT_ERROR_TYPE_SUBSCRIBE_FAILED)
+      Serial.println("Broker rejected MQTT controller subscription; check topic permissions");
+    else
+      xEventGroupSetBits(connection, CONNECTED | ANNOUNCE | RESYNC);
   }
   else if (eventId == MQTT_EVENT_DISCONNECTED)
   {
-    xEventGroupClearBits(connection, CONNECTED);
+    xEventGroupClearBits(connection, CONNECTED | ANNOUNCE | RESYNC);
   }
   else if (eventId == MQTT_EVENT_DATA)
   {
     // MQTT callbacks run on another task: only assemble and queue, never touch hardware.
-    static char incoming[MAX_COMMAND_BYTES + 1];
+    static Incoming incoming;
     static int received = 0, total = 0;
     if (!e->current_data_offset)
     {
       received = 0;
       total = 0;
-      String topic = baseTopic + "commands";
-      if (e->retain || e->topic_len != int(topic.length()) || memcmp(e->topic, topic.c_str(), e->topic_len) || e->total_data_len < 1 || e->total_data_len > int(MAX_COMMAND_BYTES))
+      if (e->retain || e->total_data_len < 1 || e->total_data_len > int(MAX_COMMAND_BYTES))
+        return;
+      incoming.clockReply = matchesTopic(*e, clockResponseTopic);
+      if (incoming.clockReply ? e->total_data_len > 128 : !matchesTopic(*e, commandTopic))
         return;
       total = e->total_data_len;
     }
@@ -113,24 +160,31 @@ void mqttEvent(void *, esp_event_base_t, int32_t eventId, void *data)
       total = 0;
       return;
     }
-    memcpy(incoming + received, e->data, e->data_len);
+    memcpy(incoming.text + received, e->data, e->data_len);
     received += e->data_len;
     if (received == total)
     {
-      incoming[received] = '\0';
-      if (xQueueSend(commands, incoming, 0) != pdTRUE)
-        Serial.println("Command queue full");
+      incoming.text[received] = '\0';
+      if (xQueueSend(incomingQueue, &incoming, 0) != pdTRUE)
+        Serial.println("MQTT input queue full");
       total = 0;
     }
   }
+}
+
+void startMqttClient()
+{
+  mqttStarted = mqtt && esp_mqtt_client_register_event(mqtt, MQTT_EVENT_ANY, mqttEvent, nullptr) == ESP_OK && esp_mqtt_client_start(mqtt) == ESP_OK;
+  if (!mqttStarted)
+    Serial.println("MQTT initialization failed");
 }
 }
 
 void event(const char *type, cJSON *payload)
 {
-  // Events need real UTC; never invent a timestamp while SNTP is unsynchronized.
+  // Do not publish events until their UTC timestamps are usable by the server.
   const int64_t occurredAt = nowMs();
-  if (occurredAt < 1700000000000LL)
+  if (!clockReady || occurredAt < MIN_VALID_UTC_MS)
   {
     cJSON_Delete(payload);
     Serial.println("Event skipped: clock unsynchronized");
@@ -191,24 +245,26 @@ void initMqttLink()
   Serial.printf("Device UUID: %s\n", deviceId);
   if (!initCommandJournal())
     return;
-  commands = xQueueCreate(4, MAX_COMMAND_BYTES + 1);
+  incomingQueue = xQueueCreate(4, sizeof(Incoming));
   connection = xEventGroupCreate();
-  if (!commands || !connection)
+  if (!incomingQueue || !connection)
   {
     Serial.println("Cannot allocate MQTT queue");
     return;
   }
   baseTopic = String(MQTT_TOPIC_PREFIX) + "/device/" + deviceId + "/";
+  commandTopic = baseTopic + "commands";
+  clockResponseTopic = baseTopic + "time-response";
   static String willTopic = baseTopic + "availability";
   esp_mqtt_client_config_t config = {};
-  config.uri = MQTT_URL;
-  config.client_id = deviceId;
-  config.username = MQTT_USERNAME;
-  config.password = MQTT_PASSWORD;
-  config.lwt_topic = willTopic.c_str();
-  config.lwt_msg = "offline";
-  config.lwt_qos = 1;
-  config.lwt_retain = 1;
+  config.broker.address.uri = MQTT_URL;
+  config.credentials.client_id = deviceId;
+  config.credentials.username = MQTT_USERNAME;
+  config.credentials.authentication.password = MQTT_PASSWORD;
+  config.session.last_will.topic = willTopic.c_str();
+  config.session.last_will.msg = "offline";
+  config.session.last_will.qos = 1;
+  config.session.last_will.retain = 1;
   if (String(MQTT_URL).startsWith("mqtts://"))
   {
     if (!strlen(MQTT_CA_CERT))
@@ -216,16 +272,17 @@ void initMqttLink()
       Serial.println("TLS requires MQTT_CA_CERT; MQTT disabled");
       return;
     }
-    config.cert_pem = MQTT_CA_CERT;
+    config.broker.verification.certificate = MQTT_CA_CERT;
+    waitingForTlsClock = true;
   }
   else if (!String(MQTT_URL).startsWith("mqtt://"))
   {
     Serial.println("Unsupported MQTT URL");
     return;
   }
-  config.reconnect_timeout_ms = 5000;
-  config.buffer_size = MAX_COMMAND_BYTES;
-  config.task_stack = 6144;
+  config.network.reconnect_timeout_ms = 5000;
+  config.buffer.size = MAX_COMMAND_BYTES;
+  config.task.stack_size = 6144;
   mqtt = esp_mqtt_client_init(&config);
   WiFi.onEvent([](WiFiEvent_t event, WiFiEventInfo_t info)
   {
@@ -240,10 +297,8 @@ void initMqttLink()
   WiFi.setAutoReconnect(true);
   Serial.printf("WiFi: connecting to %s\n", WIFI_SSID);
   WiFi.begin(WIFI_SSID, WIFI_PASSWORD);
-  configTime(0, 0, "pool.ntp.org", "time.nist.gov");
-  mqttStarted = mqtt && esp_mqtt_client_register_event(mqtt, MQTT_EVENT_ANY, mqttEvent, nullptr) == ESP_OK && esp_mqtt_client_start(mqtt) == ESP_OK;
-  if (!mqttStarted)
-    Serial.println("MQTT initialization failed");
+  if (!waitingForTlsClock)
+    startMqttClient();
 }
 
 bool mqttConnected()
@@ -256,6 +311,10 @@ bool mqttHasStarted()
   return mqttStarted;
 }
 
+bool mqttClockReady() { return clockReady; }
+
+bool mqttWaitingForTlsClock() { return waitingForTlsClock; }
+
 void markDeviceStateDirty()
 {
   stateDirty = true;
@@ -263,9 +322,55 @@ void markDeviceStateDirty()
 
 void pollMqttCommands()
 {
-  if (connection && (xEventGroupGetBits(connection) & ANNOUNCE))
+  if (waitingForTlsClock)
   {
-    xEventGroupClearBits(connection, ANNOUNCE);
+    static bool ntpStarted = false;
+    if (nowMs() >= MIN_VALID_UTC_MS)
+    {
+      esp_netif_sntp_deinit();
+      waitingForTlsClock = false;
+      startMqttClient();
+    }
+    else if (WiFi.status() == WL_CONNECTED && !ntpStarted)
+    {
+      esp_sntp_config_t bootstrap = ESP_NETIF_SNTP_DEFAULT_CONFIG(MQTT_TLS_NTP_SERVER);
+      bootstrap.wait_for_sync = false;
+      ntpStarted = esp_netif_sntp_init(&bootstrap) == ESP_OK;
+      if (!ntpStarted)
+      {
+        waitingForTlsClock = false;
+        Serial.println("Cannot initialize NTP for MQTT TLS");
+      }
+    }
+    else if (WiFi.status() != WL_CONNECTED && ntpStarted)
+    {
+      esp_netif_sntp_deinit();
+      ntpStarted = false;
+    }
+  }
+  if (connection && (xEventGroupClearBits(connection, RESYNC) & RESYNC))
+    clockSync.reset();
+
+  static Incoming incoming;
+  if (incomingQueue && xQueueReceive(incomingQueue, &incoming, 0) == pdTRUE && mqttConnected())
+  {
+    if (incoming.clockReply)
+      handleClockReply(incoming.text);
+    else
+      handleCommand(incoming.text, deviceId);
+  }
+
+  if (!mqttConnected())
+    return;
+  const uint32_t tick = millis();
+  if (clockSync.requestDue(tick))
+  {
+    uint8_t random[16];
+    esp_fill_random(random, sizeof(random));
+    publish("time-request", clockSync.startRequest(tick, random));
+  }
+  if (clockReady && (xEventGroupClearBits(connection, ANNOUNCE) & ANNOUNCE))
+  {
     resetDisplays();
     if (!publish("availability", "online", true))
       xEventGroupSetBits(connection, ANNOUNCE);
@@ -273,14 +378,11 @@ void pollMqttCommands()
     stateDirty = true;
     replayCommandResults();
   }
-  static char command[MAX_COMMAND_BYTES + 1];
-  if (commands && xQueueReceive(commands, command, 0) == pdTRUE)
-    handleCommand(command, deviceId);
 }
 
 void pollMqttState()
 {
-  if (mqttConnected() && (stateDirty || uint32_t(millis() - lastStateAt) >= 10000))
+  if (clockReady && mqttConnected() && (stateDirty || uint32_t(millis() - lastStateAt) >= 10000))
   {
     lastStateAt = millis();
     state();

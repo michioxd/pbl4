@@ -105,7 +105,14 @@ export function AdminPage({ canWrite }: { canWrite: boolean }) {
                         { label: "Trạng thái", render: (u) => (u.isActive ? "Hoạt động" : "Đã khóa") },
                         {
                             label: "Thao tác",
-                            render: (u) => (canWrite ? <Button startIcon={<EditIcon />} onClick={() => open(u)}>Sửa</Button> : "Chỉ xem"),
+                            render: (u) =>
+                                canWrite ? (
+                                    <Button startIcon={<EditIcon />} onClick={() => open(u)}>
+                                        Sửa
+                                    </Button>
+                                ) : (
+                                    "Chỉ xem"
+                                ),
                         },
                     ]}
                 />
@@ -167,7 +174,10 @@ export function AdminPage({ canWrite }: { canWrite: boolean }) {
                                 value={role}
                                 onChange={(e) => setRole(e.target.value as Role)}
                             >
-                                {(role === "CUSTOMER" ? (["CUSTOMER"] as const) : (["ADMIN", "OPERATOR", "VIEWER"] as const)).map((v) => (
+                                {(role === "CUSTOMER"
+                                    ? (["CUSTOMER"] as const)
+                                    : (["ADMIN", "OPERATOR", "VIEWER"] as const)
+                                ).map((v) => (
                                     <MenuItem key={v} value={v}>
                                         {labels[v]}
                                     </MenuItem>
