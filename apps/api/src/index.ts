@@ -9,7 +9,12 @@ import { createExpressContext, createWebSocketContext, expressResponseMeta } fro
 import { config } from "./config.ts";
 import { detectionProvider, DetectorDetectionProvider } from "./integrations/ai/provider.ts";
 import { db } from "./db/client.ts";
-import { startGateDisplays } from "./modules/sessions/gate-workflow.ts";
+import { startSepayPoller } from "./integrations/payments/sepay.ts";
+import {
+    confirmExitPaymentFromSepay,
+    listAwaitingExitPayments,
+    startGateDisplays,
+} from "./modules/sessions/gate-workflow.ts";
 
 const app = express();
 
@@ -64,5 +69,11 @@ if (detectionProvider instanceof DetectorDetectionProvider && config.detectorWsU
 
 const stopGateDisplays = startGateDisplays();
 server.on("close", () => stopGateDisplays());
+
+const stopSepayPoller = startSepayPoller({
+    listAwaitingExitPayments,
+    confirmExitPaymentFromSepay,
+});
+server.on("close", () => stopSepayPoller());
 
 export default server;

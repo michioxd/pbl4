@@ -1,5 +1,6 @@
 import { type DB } from "../../db/client.ts";
 import { type DetectorWireEvent } from "../../integrations/ai/detector-ws.ts";
+import { type AwaitingExitPayment } from "../../integrations/payments/sepay.ts";
 import { type HandleRfidScanInput } from "./rfid-service.ts";
 type Direction = "ENTRY" | "EXIT";
 export type GateWorkflow = {
@@ -11,6 +12,12 @@ export type GateWorkflow = {
     payment?: {
         sessionId: string;
         feeVnd: number;
+        paymentCode?: string;
+        qrUrl?: string;
+        bankCode?: string;
+        accountNumber?: string;
+        accountName?: string;
+        createdAt?: string;
     };
     message: string;
     freeSlots: number;
@@ -30,6 +37,13 @@ export declare function confirmExitPayment(input: {
     sessionId: string;
     feeVnd: number;
     userId: string;
+}): Promise<import("./rfid-service.ts").HandleRfidScanResult>;
+export declare function listAwaitingExitPayments(): AwaitingExitPayment[];
+export declare function confirmExitPaymentFromSepay(input: {
+    gateId: string;
+    sessionId: string;
+    feeVnd: number;
+    providerRef: string;
 }): Promise<import("./rfid-service.ts").HandleRfidScanResult>;
 export declare function startGateDisplays(): () => void;
 export {};

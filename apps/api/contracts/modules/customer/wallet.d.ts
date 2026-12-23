@@ -32,3 +32,8 @@ export declare function topUpWallet(db: DB, userId: string, amountVnd: number, i
     balanceVnd: number;
     duplicate: boolean;
 }>;
+export declare function creditWalletFromSepay(db: DB, userId: string, amountVnd: number, sepayTxId: string): Promise<{
+    transactionId: string;
+    balanceVnd: number;
+    duplicate: boolean;
+}>;

@@ -1164,6 +1164,54 @@ export declare const appRouter: import("@trpc/server").TRPCBuiltRouter<{
             };
             meta: object;
         }>;
+        paymentConfig: import("@trpc/server").TRPCQueryProcedure<{
+            input: void;
+            output: {
+                sepayEnabled: boolean;
+                bankCode: string | null;
+                accountNumber: string | null;
+                accountName: string | null;
+            };
+            meta: object;
+        }>;
+        createTopUpIntent: import("@trpc/server").TRPCMutationProcedure<{
+            input: {
+                amountVnd: number;
+            };
+            output: {
+                intentId: string;
+                status: "COMPLETED" | "PENDING" | "EXPIRED";
+                amountVnd: number;
+                code: string;
+                qrUrl: string;
+                bankCode: string;
+                accountNumber: string;
+                accountName: string | null;
+                expiresAt: string;
+                balanceVnd: number | null;
+                transactionId: string | null;
+            };
+            meta: object;
+        }>;
+        getTopUpIntent: import("@trpc/server").TRPCQueryProcedure<{
+            input: {
+                intentId: string;
+            };
+            output: {
+                intentId: string;
+                status: "COMPLETED" | "PENDING" | "EXPIRED";
+                amountVnd: number;
+                code: string;
+                qrUrl: string;
+                bankCode: string;
+                accountNumber: string;
+                accountName: string | null;
+                expiresAt: string;
+                balanceVnd: number | null;
+                transactionId: string | null;
+            };
+            meta: object;
+        }>;
         myVehicles: import("@trpc/server").TRPCQueryProcedure<{
             input: void;
             output: {

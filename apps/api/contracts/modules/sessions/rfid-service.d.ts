@@ -35,6 +35,9 @@ export interface HandleRfidScanInput {
         sessionId: string;
         feeVnd: number;
         eventId: string;
+        method?: "CASH" | "TRANSFER";
+        providerRef?: string;
+        automatic?: boolean;
     };
 }
 export interface HandleRfidScanResult {

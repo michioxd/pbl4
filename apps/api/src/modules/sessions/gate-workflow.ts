@@ -1,9 +1,17 @@
+import { randomBytes } from "node:crypto";
 import { and, count, eq, sql } from "drizzle-orm";
 import { TRPCError } from "@trpc/server";
+import { config, isSepayConfigured } from "../../config.ts";
 import { db, type DB } from "../../db/client.ts";
 import { cameras, devices, gates, parkingSpaces, parkingZones } from "../../db/schema/index.ts";
 import { deviceGateway } from "../../integrations/devices/gateway.ts";
 import { detectorWireSchema, type DetectorWireEvent } from "../../integrations/ai/detector-ws.ts";
+import {
+    buildSepayQrUrl,
+    formatSepayTransferMemo,
+    triggerSepayPollNow,
+    type AwaitingExitPayment,
+} from "../../integrations/payments/sepay.ts";
 import { handleRfidScan, normalizePlate, sendLcdMessage, type HandleRfidScanInput } from "./rfid-service.ts";
 import { publishRfidProcess } from "./rfid-events.ts";
 
@@ -14,13 +22,23 @@ export type GateWorkflow = {
     plate: string | null;
     member: boolean;
     phase: "IDLE" | "WAITING_CARD" | "AWAITING_PAYMENT" | "PROCESSING" | "SUCCESS" | "ERROR";
-    payment?: { sessionId: string; feeVnd: number };
+    payment?: {
+        sessionId: string;
+        feeVnd: number;
+        paymentCode?: string;
+        qrUrl?: string;
+        bankCode?: string;
+        accountNumber?: string;
+        accountName?: string;
+        createdAt?: string;
+    };
     message: string;
     freeSlots: number;
     full: boolean;
     occurredAt: string;
 };
 const DETECTION_MAX_AGE_MS = 3000;
+const PAYMENT_HOLD_MS = 10 * 60_000;
 type GateContext = {
     wire: DetectorWireEvent;
     state: GateWorkflow;
@@ -29,6 +47,10 @@ type GateContext = {
 };
 const current = new Map<string, GateContext>();
 const isLive = (wire: DetectorWireEvent) => Math.abs(Date.now() - Date.parse(wire.timestamp)) < DETECTION_MAX_AGE_MS;
+const isPaymentHeld = (state: GateWorkflow) =>
+    state.phase === "AWAITING_PAYMENT" &&
+    Boolean(state.payment?.createdAt) &&
+    Date.now() - Date.parse(state.payment!.createdAt!) < PAYMENT_HOLD_MS;
 const idleSent = new Map<string, string>();
 const keyOf = (gateId: string, direction: Direction) => `${gateId}:${direction}`;
 
@@ -47,7 +69,10 @@ export async function getGateWorkflow(gateId: string, direction: Direction, data
         throw new TRPCError({ code: "NOT_FOUND", message: "Không tìm thấy cổng đúng hướng" });
     const free = await freeSlots(gate.lotId, database);
     const active = current.get(keyOf(gateId, direction));
-    if (active && (active.busy || isLive(active.wire))) return { ...active.state, freeSlots: free, full: free === 0 };
+    if (active && (active.busy || isLive(active.wire) || isPaymentHeld(active.state))) {
+        if (active.state.phase === "AWAITING_PAYMENT") triggerSepayPollNow();
+        return { ...active.state, freeSlots: free, full: free === 0 };
+    }
     return {
         gateId,
         direction,
@@ -176,10 +201,31 @@ async function executeGateScan(context: GateContext, input: HandleRfidScanInput)
     context.state = { ...previous, phase: "PROCESSING", message: "Đang kiểm tra thẻ và biển số", payment: undefined };
     try {
         const result = await handleRfidScan(input);
-        const payment =
-            result.awaitingPayment && result.feeVnd !== null
-                ? { sessionId: result.sessionId, feeVnd: result.feeVnd }
-                : undefined;
+        let payment: GateWorkflow["payment"];
+        if (result.awaitingPayment && result.feeVnd !== null) {
+            const paymentCode = formatSepayTransferMemo(`PBL4EXIT${randomBytes(3).toString("hex").toUpperCase()}`);
+            const createdAt = new Date().toISOString();
+            const sepayActive = isSepayConfigured() && config.sepayBankCode && config.sepayAccountNumber;
+            payment = {
+                sessionId: result.sessionId,
+                feeVnd: result.feeVnd,
+                paymentCode,
+                createdAt,
+                ...(sepayActive
+                    ? {
+                          qrUrl: buildSepayQrUrl({
+                              bankCode: config.sepayBankCode!,
+                              accountNumber: config.sepayAccountNumber!,
+                              amountVnd: result.feeVnd,
+                              description: paymentCode,
+                          }),
+                          bankCode: config.sepayBankCode,
+                          accountNumber: config.sepayAccountNumber,
+                          accountName: config.sepayAccountName,
+                      }
+                    : {}),
+            };
+        }
         context.pending = payment
             ? { uid: input.uid, deviceId: input.deviceId, eventId: input.detection.eventId }
             : undefined;
@@ -271,6 +317,58 @@ export async function confirmExitPayment(input: { gateId: string; sessionId: str
         userId: input.userId,
         detection: context.wire,
         confirmation: { sessionId: input.sessionId, feeVnd: input.feeVnd, eventId: pending.eventId },
+    });
+}
+
+export function listAwaitingExitPayments(): AwaitingExitPayment[] {
+    const awaiting: AwaitingExitPayment[] = [];
+    for (const context of current.values()) {
+        if (context.busy || context.state.direction !== "EXIT" || !isPaymentHeld(context.state)) continue;
+        const payment = context.state.payment;
+        if (!payment?.paymentCode || !payment.createdAt) continue;
+        awaiting.push({
+            gateId: context.state.gateId,
+            sessionId: payment.sessionId,
+            feeVnd: payment.feeVnd,
+            paymentCode: payment.paymentCode,
+            createdAtMs: Date.parse(payment.createdAt),
+        });
+    }
+    return awaiting;
+}
+
+export async function confirmExitPaymentFromSepay(input: {
+    gateId: string;
+    sessionId: string;
+    feeVnd: number;
+    providerRef: string;
+}) {
+    const context = current.get(keyOf(input.gateId, "EXIT"));
+    const payment = context?.state.payment;
+    const pending = context?.pending;
+    if (
+        !context ||
+        !pending ||
+        context.busy ||
+        !isPaymentHeld(context.state) ||
+        payment?.sessionId !== input.sessionId ||
+        payment.feeVnd !== input.feeVnd
+    )
+        throw new TRPCError({ code: "CONFLICT", message: "Phiên chờ thanh toán đã thay đổi hoặc hết hạn" });
+    return executeGateScan(context, {
+        direction: "EXIT",
+        gateId: input.gateId,
+        uid: pending.uid,
+        deviceId: pending.deviceId,
+        detection: context.wire,
+        confirmation: {
+            sessionId: input.sessionId,
+            feeVnd: input.feeVnd,
+            eventId: pending.eventId,
+            method: "TRANSFER",
+            providerRef: input.providerRef,
+            automatic: true,
+        },
     });
 }
 

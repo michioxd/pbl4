@@ -183,3 +183,54 @@ export async function topUpWallet(
         return { transactionId: transaction!.id, balanceVnd, duplicate: false };
     });
 }
+
+export async function creditWalletFromSepay(db: DB, userId: string, amountVnd: number, sepayTxId: string) {
+    const idempotencyKey = `sepay:${sepayTxId}`;
+    const providerRef = `SEPAY:${sepayTxId}`;
+    const findExisting = (client: DB | Tx) =>
+        client
+            .select({
+                id: walletTransactions.id,
+                amountVnd: walletTransactions.amountVnd,
+                balanceAfterVnd: walletTransactions.balanceAfterVnd,
+            })
+            .from(walletTransactions)
+            .where(and(eq(walletTransactions.userId, userId), eq(walletTransactions.idempotencyKey, idempotencyKey)))
+            .limit(1);
+
+    return db.transaction(async (tx) => {
+        const [user] = await tx
+            .select({ balanceVnd: users.balanceVnd })
+            .from(users)
+            .where(eq(users.id, userId))
+            .for("update");
+        if (!user) throw new TRPCError({ code: "NOT_FOUND", message: "Không tìm thấy tài khoản" });
+        const [duplicate] = await findExisting(tx);
+        if (duplicate) return replayTopUp(duplicate, amountVnd);
+
+        const balanceVnd = user.balanceVnd + amountVnd;
+        if (balanceVnd > MAX_BALANCE_VND)
+            throw new TRPCError({ code: "BAD_REQUEST", message: "Số dư ví vượt quá hạn mức cho phép" });
+        await tx.update(users).set({ balanceVnd, updatedAt: new Date() }).where(eq(users.id, userId));
+        const [transaction] = await tx
+            .insert(walletTransactions)
+            .values({
+                userId,
+                type: "TOPUP",
+                amountVnd,
+                balanceAfterVnd: balanceVnd,
+                providerRef,
+                idempotencyKey,
+            })
+            .returning({ id: walletTransactions.id });
+        await tx.insert(auditLogs).values({
+            actorId: null,
+            actorUsername: "system-sepay",
+            action: "sepay.wallet.topup",
+            resourceType: "wallet_transaction",
+            resourceId: transaction!.id,
+            reason: `Nạp ví tự động qua SePay (${amountVnd} VND, ${providerRef})`,
+        });
+        return { transactionId: transaction!.id, balanceVnd, duplicate: false };
+    });
+}

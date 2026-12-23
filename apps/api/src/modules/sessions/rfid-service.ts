@@ -185,7 +185,14 @@ export interface HandleRfidScanInput {
     dbClient?: DB;
     userId?: string;
     detection: DetectorWireEvent;
-    confirmation?: { sessionId: string; feeVnd: number; eventId: string };
+    confirmation?: {
+        sessionId: string;
+        feeVnd: number;
+        eventId: string;
+        method?: "CASH" | "TRANSFER";
+        providerRef?: string;
+        automatic?: boolean;
+    };
 }
 
 export interface HandleRfidScanResult {
@@ -275,8 +282,9 @@ async function processExit({
             const values = {
                 amountVnd: feeVnd,
                 status: "PAID" as const,
-                method: "CASH" as const,
-                processedBy: userId,
+                method: confirmation.method ?? ("CASH" as const),
+                providerRef: confirmation.providerRef ?? null,
+                processedBy: userId ?? null,
                 processedAt: new Date(),
             };
             const [pending] = await dbClient
@@ -287,7 +295,7 @@ async function processExit({
             if (pending)
                 await dbClient
                     .update(payments)
-                    .set({ ...values, providerRef: null })
+                    .set(values)
                     .where(eq(payments.id, pending.id));
             else
                 await dbClient
@@ -320,7 +328,9 @@ async function processExit({
         exitDetectionId = evidence!.id;
     }
 
-    const actor = { id: userId ?? null, username: userId ? "operator" : "system-rfid" };
+    const actor = confirmation?.automatic
+        ? { id: null, username: "system-sepay" }
+        : { id: userId ?? null, username: userId ? "operator" : "system-rfid" };
     const charge =
         !confirmation && member && !paid ? await chargeSessionFromWallet(dbClient, session, feeVnd, actor) : null;
     const awaitingPayment = !confirmation && (!member || (!paid && charge?.outcome !== "PAID"));
@@ -330,7 +340,9 @@ async function processExit({
             : `${member ? "Thành viên chưa có ví" : "Khách vãng lai"}. Thu ${formattedFee} và xác nhận thanh toán.`
         : charge?.outcome === "PAID"
           ? `Đã trừ ví ${formattedFee}. Mời xe ra.`
-          : `Đã xác nhận thanh toán ${formattedFee}. Mời xe ra.`;
+          : confirmation?.automatic
+            ? `Đã nhận chuyển khoản ${formattedFee}. Mời xe ra.`
+            : `Đã xác nhận thanh toán ${formattedFee}. Mời xe ra.`;
 
     if (!awaitingPayment) await openBarrier(dbClient, deviceId, gate.id, "EXIT", barrierKey);
     await dbClient
@@ -357,7 +369,13 @@ async function processExit({
             action: "SESSION_COMPLETED",
             resourceType: "parking_session",
             resourceId: session.id,
-            reason: `RFID Exit (${formattedFee}): ${confirmation ? "operator confirmation" : "wallet"}`,
+            reason: `RFID Exit (${formattedFee}): ${
+                confirmation
+                    ? confirmation.automatic
+                        ? `SePay QR (${confirmation.providerRef ?? "transfer"})`
+                        : "operator confirmation"
+                    : "wallet"
+            }`,
         });
     }
 
@@ -411,9 +429,12 @@ async function processRfidScan(input: HandleRfidScanInput): Promise<HandleRfidSc
     if (!/^(?:[0-9A-F]{2}){2,32}$/.test(upperUid))
         throw new TRPCError({ code: "BAD_REQUEST", message: "Mã thẻ RFID không hợp lệ" });
     const { direction, detection: capture } = input;
-    if (input.confirmation && (direction !== "EXIT" || !input.userId))
+    if (input.confirmation && (direction !== "EXIT" || (!input.userId && !input.confirmation.automatic)))
         throw new TRPCError({ code: "FORBIDDEN", message: "Chỉ nhân viên được xác nhận thu tiền" });
-    if (capture.camera !== direction.toLowerCase() || !(Math.abs(Date.now() - Date.parse(capture.timestamp)) < 5000))
+    if (
+        capture.camera !== direction.toLowerCase() ||
+        (!input.confirmation?.automatic && !(Math.abs(Date.now() - Date.parse(capture.timestamp)) < 5000))
+    )
         throw new TRPCError({ code: "PRECONDITION_FAILED", message: "Biển số nhận diện đã hết hạn hoặc sai cổng" });
 
     const [gate] = await dbClient.select().from(gates).where(eq(gates.id, input.gateId)).limit(1);

@@ -216,9 +216,13 @@ export function GateCameraPanel({
                         <Stack spacing={0.5}>
                             <Typography variant="body2">
                                 {cashPayment
-                                    ? gateWorkflow.member
-                                        ? "Số dư ví không đủ — chờ thu tiền mặt."
-                                        : "Vé lượt — chờ thu tiền mặt."
+                                    ? cashPayment.qrUrl
+                                        ? gateWorkflow.member
+                                            ? "Số dư ví không đủ — chờ thanh toán QR hoặc tiền mặt."
+                                            : "Vé lượt — chờ thanh toán QR hoặc tiền mặt."
+                                        : gateWorkflow.member
+                                          ? "Số dư ví không đủ — chờ thu tiền mặt."
+                                          : "Vé lượt — chờ thu tiền mặt."
                                     : gateWorkflow.message}
                             </Typography>
                             {gateWorkflow.plate && (
@@ -243,6 +247,70 @@ export function GateCameraPanel({
                             )}
                         </Stack>
                     </Alert>
+                )}
+                {gate && cashPayment && cashPayment.qrUrl && (
+                    <Box
+                        sx={{
+                            p: 2,
+                            border: 1,
+                            borderColor: "warning.main",
+                            borderRadius: 2,
+                            bgcolor: "background.paper",
+                        }}
+                    >
+                        <Stack
+                            direction={{ xs: "column", sm: "row" }}
+                            spacing={2}
+                            sx={{ alignItems: "center" }}
+                        >
+                            <Box
+                                component="img"
+                                src={cashPayment.qrUrl}
+                                alt="Mã VietQR thanh toán phí gửi xe"
+                                sx={{
+                                    width: "100%",
+                                    maxWidth: 220,
+                                    aspectRatio: "1 / 1",
+                                    objectFit: "contain",
+                                    borderRadius: 1,
+                                    border: 1,
+                                    borderColor: "divider",
+                                    bgcolor: "common.white",
+                                    p: 0.5,
+                                }}
+                            />
+                            <Stack spacing={0.75} sx={{ minWidth: 0, flex: 1, overflowWrap: "anywhere" }}>
+                                <Typography variant="subtitle2">Quét mã QR để mở barrier tự động</Typography>
+                                <Typography variant="body2">
+                                    Số tiền: <strong>{money(cashPayment.feeVnd)}</strong>
+                                </Typography>
+                                {cashPayment.bankCode && (
+                                    <Typography variant="body2">
+                                        Ngân hàng: <strong>{cashPayment.bankCode}</strong>
+                                    </Typography>
+                                )}
+                                {cashPayment.accountNumber && (
+                                    <Typography variant="body2">
+                                        Số tài khoản: <strong>{cashPayment.accountNumber}</strong>
+                                    </Typography>
+                                )}
+                                {cashPayment.accountName && (
+                                    <Typography variant="body2">
+                                        Chủ tài khoản: <strong>{cashPayment.accountName}</strong>
+                                    </Typography>
+                                )}
+                                {cashPayment.paymentCode && (
+                                    <Typography variant="body2">
+                                        Nội dung CK: <strong>{cashPayment.paymentCode}</strong>
+                                    </Typography>
+                                )}
+                                <Typography variant="caption" color="text.secondary">
+                                    Hệ thống tự động kiểm tra giao dịch mỗi vài giây và mở cổng ra ngay khi nhận đủ
+                                    tiền. Cũng có thể dùng mã QR tĩnh in sẵn (nhập đúng số tiền).
+                                </Typography>
+                            </Stack>
+                        </Stack>
+                    </Box>
                 )}
                 {gate && cashPayment && canWrite && (
                     <Button

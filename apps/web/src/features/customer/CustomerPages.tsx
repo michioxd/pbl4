@@ -1,4 +1,4 @@
-import { useState } from "react";
+import { useEffect, useState } from "react";
 import { Link } from "react-router-dom";
 import { useMutation, useQuery } from "@tanstack/react-query";
 import {
@@ -281,11 +281,18 @@ export function CustomerWalletPage() {
         queryKey: ["customer", "wallet", page],
         queryFn: () => api.customer.wallet.query({ page }),
     });
+    const paymentConfig = useQuery({
+        queryKey: ["customer", "paymentConfig"],
+        queryFn: () => api.customer.paymentConfig.query(),
+    });
+    const sepayEnabled = Boolean(paymentConfig.data?.sepayEnabled);
     const [open, setOpen] = useState(false);
     const [amount, setAmount] = useState("");
     // Kept across retries of one attempt, so a lost response cannot credit the wallet twice.
     const [idempotencyKey, setIdempotencyKey] = useState("");
     const [amountError, setAmountError] = useState("");
+    const [intentId, setIntentId] = useState<string | null>(null);
+    const [copiedCode, setCopiedCode] = useState(false);
     const topUp = useMutation({
         mutationFn: (amountVnd: number) => api.customer.topUp.mutate({ amountVnd, idempotencyKey }),
         onSuccess: async () => {
@@ -294,19 +301,50 @@ export function CustomerWalletPage() {
             await refresh();
         },
     });
+    const createIntent = useMutation({
+        mutationFn: (amountVnd: number) => api.customer.createTopUpIntent.mutate({ amountVnd }),
+        onSuccess: (data) => {
+            setIntentId(data.intentId);
+            setCopiedCode(false);
+        },
+    });
+    const intentQuery = useQuery({
+        queryKey: ["customer", "topUpIntent", intentId],
+        queryFn: () => api.customer.getTopUpIntent.query({ intentId: intentId! }),
+        enabled: open && sepayEnabled && Boolean(intentId),
+        refetchInterval: (q) => (q.state.data?.status === "PENDING" || !q.state.data ? 2000 : false),
+        staleTime: 0,
+    });
+    useEffect(() => {
+        if (intentQuery.data?.status === "COMPLETED") {
+            setPage(1);
+            void refresh();
+        }
+    }, [intentQuery.data?.status]);
+    const activeIntent = intentQuery.data ?? createIntent.data;
+    const resetTopUpDialog = () => {
+        setAmount("");
+        setAmountError("");
+        setIdempotencyKey(newIdempotencyKey());
+        setIntentId(null);
+        setCopiedCode(false);
+        topUp.reset();
+        createIntent.reset();
+    };
     return (
         <Page
             title="Ví"
-            description="Nếu số dư không đủ để trừ phí gửi xe, vui lòng thanh toán tiền mặt tại cổng ra."
+            description={
+                sepayEnabled
+                    ? "Nạp tiền tự động qua chuyển khoản VietQR. Nếu số dư không đủ khi ra cổng, bạn có thể quét QR hoặc thanh toán tiền mặt."
+                    : "Nếu số dư không đủ để trừ phí gửi xe, vui lòng thanh toán tiền mặt tại cổng ra."
+            }
             action={
                 <Button
                     variant="contained"
                     startIcon={<AddIcon />}
                     onClick={() => {
-                        setAmount("");
-                        setAmountError("");
-                        setIdempotencyKey(newIdempotencyKey());
-                        topUp.reset();
+                        resetTopUpDialog();
                         setOpen(true);
                     }}
                 >
@@ -350,48 +388,175 @@ export function CustomerWalletPage() {
                 <QueryState pending={query.isPending} error={query.error} retry={query.refetch} />
             )}
             <Dialog open={open} onClose={() => setOpen(false)} fullWidth maxWidth="xs">
-                <form
-                    noValidate
-                    onSubmit={(event) => {
-                        event.preventDefault();
-                        const parsed = parseTopUpAmount(amount);
-                        setAmountError(parsed.error ?? "");
-                        if (parsed.amountVnd !== undefined) topUp.mutate(parsed.amountVnd);
-                    }}
-                >
-                    <DialogTitle>Nạp tiền vào ví</DialogTitle>
-                    <DialogContent>
-                        <Stack spacing={2} sx={{ mt: 1 }}>
-                            <Alert severity="info">Đây là thanh toán mô phỏng, không phát sinh tiền thật.</Alert>
-                            <Stack direction="row" sx={{ flexWrap: "wrap", gap: 1 }}>
-                                {TOP_UP_PRESETS.map((preset) => (
-                                    <Chip
-                                        key={preset}
-                                        label={money(preset)}
-                                        variant="outlined"
-                                        onClick={() => setAmount(String(preset))}
-                                    />
-                                ))}
+                {sepayEnabled && intentId && activeIntent ? (
+                    <>
+                        <DialogTitle>Quét mã VietQR để nạp tiền</DialogTitle>
+                        <DialogContent>
+                            <Stack spacing={2} sx={{ mt: 1, alignItems: "center" }}>
+                                {activeIntent.status === "COMPLETED" ? (
+                                    <Alert severity="success" sx={{ width: "100%" }}>
+                                        Đã nhận tiền và cộng vào ví thành công!
+                                        {activeIntent.balanceVnd !== null && (
+                                            <>
+                                                {" "}
+                                                Số dư mới: <strong>{money(activeIntent.balanceVnd)}</strong>
+                                            </>
+                                        )}
+                                    </Alert>
+                                ) : activeIntent.status === "EXPIRED" ? (
+                                    <Alert severity="warning" sx={{ width: "100%" }}>
+                                        Mã QR đã hết hạn. Vui lòng tạo mã mới.
+                                    </Alert>
+                                ) : (
+                                    <>
+                                        <Box
+                                            component="img"
+                                            src={activeIntent.qrUrl}
+                                            alt="Mã VietQR nạp tiền vào ví"
+                                            sx={{
+                                                width: "100%",
+                                                maxWidth: 240,
+                                                aspectRatio: "1 / 1",
+                                                objectFit: "contain",
+                                                borderRadius: 1,
+                                                border: 1,
+                                                borderColor: "divider",
+                                                bgcolor: "common.white",
+                                                p: 0.5,
+                                            }}
+                                        />
+                                        <Stack spacing={0.75} sx={{ width: "100%", overflowWrap: "anywhere" }}>
+                                            <Typography variant="body2">
+                                                Số tiền: <strong>{money(activeIntent.amountVnd)}</strong>
+                                            </Typography>
+                                            <Typography variant="body2">
+                                                Ngân hàng: <strong>{activeIntent.bankCode}</strong>
+                                            </Typography>
+                                            <Typography variant="body2">
+                                                Số tài khoản: <strong>{activeIntent.accountNumber}</strong>
+                                            </Typography>
+                                            {activeIntent.accountName && (
+                                                <Typography variant="body2">
+                                                    Chủ tài khoản: <strong>{activeIntent.accountName}</strong>
+                                                </Typography>
+                                            )}
+                                            <Stack
+                                                direction="row"
+                                                spacing={1}
+                                                sx={{ alignItems: "center", flexWrap: "wrap" }}
+                                            >
+                                                <Typography variant="body2">
+                                                    Nội dung CK: <strong>{activeIntent.code}</strong>
+                                                </Typography>
+                                                <Button
+                                                    size="small"
+                                                    onClick={() => {
+                                                        void navigator.clipboard
+                                                            ?.writeText(activeIntent.code)
+                                                            .then(() => setCopiedCode(true));
+                                                    }}
+                                                >
+                                                    {copiedCode ? "Đã chép" : "Sao chép"}
+                                                </Button>
+                                            </Stack>
+                                        </Stack>
+                                        <Alert severity="info" sx={{ width: "100%" }}>
+                                            Hệ thống đang tự động kiểm tra giao dịch. Số dư sẽ cập nhật ngay khi tiền
+                                            vào tài khoản.
+                                        </Alert>
+                                        {intentQuery.error && (
+                                            <Alert severity="error" sx={{ width: "100%" }}>
+                                                {errorMessage(intentQuery.error)}
+                                            </Alert>
+                                        )}
+                                    </>
+                                )}
                             </Stack>
-                            <TextField
-                                required
-                                label="Số tiền (đ)"
-                                inputMode="numeric"
-                                value={amount}
-                                onChange={(e) => setAmount(e.target.value)}
-                                error={Boolean(amountError)}
-                                helperText={amountError}
-                            />
-                            {topUp.error && <Alert severity="error">{errorMessage(topUp.error)}</Alert>}
-                        </Stack>
-                    </DialogContent>
-                    <DialogActions>
-                        <Button onClick={() => setOpen(false)}>Hủy</Button>
-                        <Button type="submit" variant="contained" disabled={topUp.isPending}>
-                            {topUp.isPending ? "Đang nạp…" : "Nạp tiền"}
-                        </Button>
-                    </DialogActions>
-                </form>
+                        </DialogContent>
+                        <DialogActions>
+                            {activeIntent.status === "EXPIRED" && (
+                                <Button
+                                    onClick={() => {
+                                        setIntentId(null);
+                                        createIntent.reset();
+                                    }}
+                                >
+                                    Tạo mã mới
+                                </Button>
+                            )}
+                            <Button
+                                variant={activeIntent.status === "COMPLETED" ? "contained" : "text"}
+                                onClick={() => setOpen(false)}
+                            >
+                                Đóng
+                            </Button>
+                        </DialogActions>
+                    </>
+                ) : (
+                    <form
+                        noValidate
+                        onSubmit={(event) => {
+                            event.preventDefault();
+                            const parsed = parseTopUpAmount(amount);
+                            setAmountError(parsed.error ?? "");
+                            if (parsed.amountVnd === undefined) return;
+                            if (sepayEnabled) {
+                                createIntent.mutate(parsed.amountVnd);
+                            } else {
+                                topUp.mutate(parsed.amountVnd);
+                            }
+                        }}
+                    >
+                        <DialogTitle>Nạp tiền vào ví</DialogTitle>
+                        <DialogContent>
+                            <Stack spacing={2} sx={{ mt: 1 }}>
+                                <Alert severity="info">
+                                    {sepayEnabled
+                                        ? "Nhập số tiền cần nạp để tạo mã VietQR chuyển khoản."
+                                        : "Đây là thanh toán mô phỏng, không phát sinh tiền thật."}
+                                </Alert>
+                                <Stack direction="row" sx={{ flexWrap: "wrap", gap: 1 }}>
+                                    {TOP_UP_PRESETS.map((preset) => (
+                                        <Chip
+                                            key={preset}
+                                            label={money(preset)}
+                                            variant="outlined"
+                                            onClick={() => setAmount(String(preset))}
+                                        />
+                                    ))}
+                                </Stack>
+                                <TextField
+                                    required
+                                    label="Số tiền (đ)"
+                                    inputMode="numeric"
+                                    value={amount}
+                                    onChange={(e) => setAmount(e.target.value)}
+                                    error={Boolean(amountError)}
+                                    helperText={amountError}
+                                />
+                                {(topUp.error || createIntent.error) && (
+                                    <Alert severity="error">{errorMessage(topUp.error ?? createIntent.error)}</Alert>
+                                )}
+                            </Stack>
+                        </DialogContent>
+                        <DialogActions>
+                            <Button onClick={() => setOpen(false)}>Hủy</Button>
+                            <Button
+                                type="submit"
+                                variant="contained"
+                                disabled={topUp.isPending || createIntent.isPending}
+                            >
+                                {sepayEnabled
+                                    ? createIntent.isPending
+                                        ? "Đang tạo mã…"
+                                        : "Tạo mã QR"
+                                    : topUp.isPending
+                                      ? "Đang nạp…"
+                                      : "Nạp tiền"}
+                            </Button>
+                        </DialogActions>
+                    </form>
+                )}
             </Dialog>
         </Page>
     );

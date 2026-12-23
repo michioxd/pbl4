@@ -10,7 +10,15 @@ export declare const config: {
     cameraRelayUrl: string;
     cameraRelayToken: string | undefined;
     detectorWsUrl: string | undefined;
+    sepayApiToken: string | undefined;
+    sepayBankCode: string | undefined;
+    sepayAccountNumber: string | undefined;
+    sepayAccountName: string | undefined;
+    sepayTransferPrefix: string | undefined;
+    sepayApiBaseUrl: string;
+    sepayPollIntervalMs: number;
     port: number;
     frontendOrigin: string;
 };
+export declare const isSepayConfigured: () => boolean;
 export declare function databaseUrl(): string;

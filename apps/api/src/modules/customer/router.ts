@@ -14,6 +14,8 @@ import {
 import { audit } from "../audit.ts";
 import { validVietnamesePlate } from "../sessions/rfid-service.ts";
 import { normalizePlate } from "../vehicles/router.ts";
+import { config, isSepayConfigured } from "../../config.ts";
+import { createWalletTopUpIntent, getWalletTopUpIntent, triggerSepayPollNow } from "../../integrations/payments/sepay.ts";
 import { MAX_BALANCE_VND, topUpWallet, type Tx } from "./wallet.ts";
 
 const ACTIVE_SESSION = sql`${parkingSessions.status} NOT IN ('COMPLETED','CANCELLED')`;
@@ -127,6 +129,32 @@ export const customerRouter = router({
             if (!result.duplicate)
                 await audit(ctx, "customer.wallet.topup", "wallet_transaction", result.transactionId);
             return result;
+        }),
+
+    paymentConfig: customerProcedure.query(() => ({
+        sepayEnabled: isSepayConfigured(),
+        bankCode: config.sepayBankCode ?? null,
+        accountNumber: config.sepayAccountNumber ?? null,
+        accountName: config.sepayAccountName ?? null,
+    })),
+
+    createTopUpIntent: customerProcedure
+        .input(
+            z.object({
+                amountVnd: z
+                    .number()
+                    .int("Số tiền phải là số nguyên")
+                    .min(1000, "Số tiền nạp tối thiểu là 1.000 đ")
+                    .max(MAX_BALANCE_VND, "Số tiền nạp vượt quá hạn mức"),
+            }),
+        )
+        .mutation(({ ctx, input }) => createWalletTopUpIntent(ctx.user.id, input.amountVnd)),
+
+    getTopUpIntent: customerProcedure
+        .input(z.object({ intentId: z.string().uuid() }))
+        .query(({ ctx, input }) => {
+            triggerSepayPollNow();
+            return getWalletTopUpIntent(ctx.user.id, input.intentId);
         }),
 
     myVehicles: customerProcedure.query(({ ctx }) =>
