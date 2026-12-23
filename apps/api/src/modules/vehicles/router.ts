@@ -1,8 +1,8 @@
 import { z } from "zod";
 import { TRPCError } from "@trpc/server";
-import { eq, ilike, count, desc, and } from "drizzle-orm";
+import { eq, ilike, count, desc, and, getTableColumns } from "drizzle-orm";
 import { router, staffProcedure, operatorProcedure } from "../../trpc/trpc.ts";
-import { vehicles, rfidTags } from "../../db/schema/index.ts";
+import { vehicles, rfidTags, users, parkingSessions } from "../../db/schema/index.ts";
 
 export function normalizePlate(plate: string): string {
     return plate
@@ -29,7 +29,17 @@ export const vehiclesRouter = router({
             if (input.status) conditions.push(eq(vehicles.status, input.status));
             const where = conditions.length ? and(...conditions) : undefined;
             const [items, totals] = await Promise.all([
-                ctx.db.select().from(vehicles).where(where).orderBy(desc(vehicles.createdAt)).limit(20).offset(offset),
+                ctx.db
+                    .select({
+                        ...getTableColumns(vehicles),
+                        ownerAccount: { username: users.username, fullName: users.fullName },
+                    })
+                    .from(vehicles)
+                    .leftJoin(users, eq(vehicles.ownerUserId, users.id))
+                    .where(where)
+                    .orderBy(desc(vehicles.createdAt))
+                    .limit(20)
+                    .offset(offset),
                 ctx.db.select({ total: count() }).from(vehicles).where(where),
             ]);
             return { items, total: Number(totals[0]?.total ?? 0) };
@@ -106,6 +116,40 @@ export const vehiclesRouter = router({
             await audit(ctx, "vehicle.tag", "vehicle", input.vehicleId);
             return { ok: true };
         }),
+    dissociateTag: operatorProcedure
+        .input(z.object({ vehicleId: z.string().uuid(), tagId: z.string().uuid() }))
+        .mutation(async ({ ctx, input }) => {
+            const [tag] = await ctx.db
+                .delete(rfidTags)
+                .where(and(eq(rfidTags.id, input.tagId), eq(rfidTags.vehicleId, input.vehicleId)))
+                .returning({ tagCode: rfidTags.tagCode });
+            if (!tag) throw new TRPCError({ code: "NOT_FOUND", message: "Thẻ không còn liên kết với xe này" });
+            await audit(ctx, "vehicle.untag", "vehicle", input.vehicleId, tag.tagCode);
+            return { ok: true };
+        }),
+    remove: operatorProcedure.input(z.object({ id: z.string().uuid() })).mutation(async ({ ctx, input }) => {
+        await ctx.db.transaction(async (tx) => {
+            const [vehicle] = await tx
+                .select({ id: vehicles.id })
+                .from(vehicles)
+                .where(eq(vehicles.id, input.id))
+                .for("update");
+            if (!vehicle) throw new TRPCError({ code: "NOT_FOUND", message: "Không tìm thấy xe" });
+            const [session] = await tx
+                .select({ id: parkingSessions.id })
+                .from(parkingSessions)
+                .where(eq(parkingSessions.vehicleId, input.id))
+                .limit(1);
+            if (session)
+                throw new TRPCError({
+                    code: "CONFLICT",
+                    message: "Xe đã có phiên gửi xe nên không thể xóa. Bạn có thể vô hiệu hóa xe.",
+                });
+            await tx.delete(vehicles).where(eq(vehicles.id, input.id));
+        });
+        await audit(ctx, "vehicle.delete", "vehicle", input.id);
+        return { ok: true };
+    }),
     disable: operatorProcedure.input(z.object({ id: z.string().uuid() })).mutation(async ({ ctx, input }) => {
         await ctx.db
             .update(vehicles)

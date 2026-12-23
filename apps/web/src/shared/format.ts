@@ -98,6 +98,7 @@ export const labels: Record<string, string> = {
     CHARGE: "Trừ phí gửi xe",
     REFUND: "Hoàn tiền",
     "customer.wallet.topup": "Khách nạp tiền vào ví",
+    "admin.wallet.topup": "Quản trị viên nạp tiền thủ công",
     wallet_transaction: "Giao dịch ví",
     mock: "Mô phỏng",
     not_configured: "Chưa cấu hình",

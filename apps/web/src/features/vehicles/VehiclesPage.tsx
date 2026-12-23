@@ -1,6 +1,7 @@
 import { useState } from "react";
 import AddIcon from "@mui/icons-material/Add";
 import BlockIcon from "@mui/icons-material/Block";
+import DeleteIcon from "@mui/icons-material/Delete";
 import EditIcon from "@mui/icons-material/Edit";
 import HistoryIcon from "@mui/icons-material/History";
 import VisibilityIcon from "@mui/icons-material/Visibility";
@@ -36,6 +37,7 @@ export function VehiclesPage({ canWrite }: { canWrite: boolean }) {
     const [vehicleType, setType] = useState<VehicleType>("MOTORBIKE");
     const [disableId, setDisableId] = useState<string>();
     const [detailId, setDetailId] = useState<string>();
+    const [deleteTarget, setDeleteTarget] = useState<{ id: string; licensePlate: string }>();
     const [tagCode, setTagCode] = useState("");
     const query = useQuery({
         queryKey: ["vehicles", search, status, page],
@@ -66,6 +68,18 @@ export function VehiclesPage({ canWrite }: { canWrite: boolean }) {
             setDisableId(undefined);
             await refresh();
         },
+    });
+    const remove = useMutation({
+        mutationFn: (id: string) => api.vehicles.remove.mutate({ id }),
+        onSuccess: async () => {
+            setDeleteTarget(undefined);
+            if (page > 1 && query.data?.items.length === 1) setPage(page - 1);
+            await refresh();
+        },
+    });
+    const dissociateTag = useMutation({
+        mutationFn: (input: { vehicleId: string; tagId: string }) => api.vehicles.dissociateTag.mutate(input),
+        onSuccess: () => refresh(),
     });
     const associateTag = useMutation({
         mutationFn: () => api.vehicles.associateTag.mutate({ vehicleId: detailId!, tagCode: tagCode.trim() }),
@@ -138,13 +152,28 @@ export function VehiclesPage({ canWrite }: { canWrite: boolean }) {
                         {
                             label: "Biển số xe",
                             render: (v) => (
-                                <Button startIcon={<VisibilityIcon />} onClick={() => setDetailId(v.id)}>
+                                <Button
+                                    startIcon={<VisibilityIcon />}
+                                    onClick={() => {
+                                        setTagCode("");
+                                        associateTag.reset();
+                                        dissociateTag.reset();
+                                        setDetailId(v.id);
+                                    }}
+                                >
                                     {v.licensePlate}
                                 </Button>
                             ),
                         },
                         { label: "Loại xe", render: (v) => labels[v.vehicleType] },
                         { label: "Chủ xe", render: (v) => v.ownerName || "Chưa cung cấp" },
+                        {
+                            label: "Tài khoản sở hữu",
+                            render: (v) =>
+                                v.ownerAccount
+                                    ? `${v.ownerAccount.fullName} (@${v.ownerAccount.username})`
+                                    : "Chưa liên kết",
+                        },
                         { label: "Điện thoại", render: (v) => v.ownerPhone || "—" },
                         { label: "Trạng thái", render: (v) => <Status value={v.status} /> },
                         {
@@ -181,6 +210,16 @@ export function VehiclesPage({ canWrite }: { canWrite: boolean }) {
                                                 onClick={() => setDisableId(v.id)}
                                             >
                                                 Vô hiệu hóa
+                                            </Button>
+                                            <Button
+                                                color="error"
+                                                startIcon={<DeleteIcon />}
+                                                onClick={() => {
+                                                    remove.reset();
+                                                    setDeleteTarget({ id: v.id, licensePlate: v.licensePlate });
+                                                }}
+                                            >
+                                                Xóa xe
                                             </Button>
                                         </>
                                     )}
@@ -254,7 +293,33 @@ export function VehiclesPage({ canWrite }: { canWrite: boolean }) {
                     </Button>
                 </DialogActions>
             </Dialog>
-            <Dialog open={!!detailId} onClose={() => setDetailId(undefined)} fullWidth>
+            <Dialog open={!!deleteTarget} onClose={() => !remove.isPending && setDeleteTarget(undefined)}>
+                <DialogTitle>Xóa xe {deleteTarget?.licensePlate}?</DialogTitle>
+                <DialogContent>
+                    Thao tác này cũng gỡ các thẻ RFID của xe. Xe đã có phiên gửi không thể xóa.
+                    {remove.error && <Alert severity="error">{remove.error.message}</Alert>}
+                </DialogContent>
+                <DialogActions>
+                    <Button disabled={remove.isPending} onClick={() => setDeleteTarget(undefined)}>
+                        Hủy
+                    </Button>
+                    <Button
+                        color="error"
+                        variant="contained"
+                        disabled={remove.isPending || !deleteTarget}
+                        onClick={() => deleteTarget && remove.mutate(deleteTarget.id)}
+                    >
+                        Xác nhận xóa
+                    </Button>
+                </DialogActions>
+            </Dialog>
+            <Dialog
+                open={!!detailId}
+                onClose={() => {
+                    if (!associateTag.isPending && !dissociateTag.isPending) setDetailId(undefined);
+                }}
+                fullWidth
+            >
                 <DialogTitle>Chi tiết xe</DialogTitle>
                 <DialogContent>
                     <QueryState pending={detail.isPending} error={detail.error} retry={detail.refetch} />
@@ -264,12 +329,25 @@ export function VehiclesPage({ canWrite }: { canWrite: boolean }) {
                                 {detail.data.licensePlate} - {labels[detail.data.vehicleType]}
                             </Typography>
                             <Typography>Chủ xe: {detail.data.ownerName || "Chưa cung cấp"}</Typography>
-                            <Typography>
-                                Thẻ RFID:{" "}
-                                {detail.data.rfidTags.length
-                                    ? detail.data.rfidTags.map((tag) => tag.tagCode).join(", ")
-                                    : "Chưa liên kết thẻ"}
-                            </Typography>
+                            <Typography>Thẻ RFID</Typography>
+                            {detail.data.rfidTags.length === 0 && <Typography>Chưa liên kết thẻ</Typography>}
+                            {detail.data.rfidTags.map((tag) => (
+                                <Stack key={tag.id} direction="row" alignItems="center" justifyContent="space-between">
+                                    <Typography>{tag.tagCode}</Typography>
+                                    {canWrite && (
+                                        <Button
+                                            color="error"
+                                            disabled={dissociateTag.isPending || associateTag.isPending}
+                                            onClick={() => {
+                                                associateTag.reset();
+                                                dissociateTag.mutate({ vehicleId: tag.vehicleId, tagId: tag.id });
+                                            }}
+                                        >
+                                            Gỡ thẻ
+                                        </Button>
+                                    )}
+                                </Stack>
+                            ))}
                             <Status value={detail.data.status} />
                             {canWrite && (
                                 <Stack
@@ -278,6 +356,7 @@ export function VehiclesPage({ canWrite }: { canWrite: boolean }) {
                                     sx={{ gap: 1 }}
                                     onSubmit={(event) => {
                                         event.preventDefault();
+                                        dissociateTag.reset();
                                         associateTag.mutate();
                                     }}
                                 >
@@ -286,12 +365,12 @@ export function VehiclesPage({ canWrite }: { canWrite: boolean }) {
                                         label="Mã thẻ RFID"
                                         value={tagCode}
                                         onChange={(event) => setTagCode(event.target.value)}
-                                        slotProps={{ htmlInput: { maxLength: 128 } }}
+                                        slotProps={{ htmlInput: { maxLength: 64 } }}
                                     />
                                     <Button
                                         type="submit"
                                         variant="contained"
-                                        disabled={associateTag.isPending || !tagCode.trim()}
+                                        disabled={associateTag.isPending || dissociateTag.isPending || !tagCode.trim()}
                                     >
                                         Liên kết thẻ
                                     </Button>
@@ -299,11 +378,18 @@ export function VehiclesPage({ canWrite }: { canWrite: boolean }) {
                             )}
                             {associateTag.error && <Alert severity="error">{associateTag.error.message}</Alert>}
                             {associateTag.isSuccess && <Alert severity="success">Đã liên kết thẻ RFID.</Alert>}
+                            {dissociateTag.error && <Alert severity="error">{dissociateTag.error.message}</Alert>}
+                            {dissociateTag.isSuccess && <Alert severity="success">Đã gỡ thẻ RFID.</Alert>}
                         </Stack>
                     )}
                 </DialogContent>
                 <DialogActions>
-                    <Button onClick={() => setDetailId(undefined)}>Đóng</Button>
+                    <Button
+                        disabled={associateTag.isPending || dissociateTag.isPending}
+                        onClick={() => setDetailId(undefined)}
+                    >
+                        Đóng
+                    </Button>
                 </DialogActions>
             </Dialog>
         </Page>

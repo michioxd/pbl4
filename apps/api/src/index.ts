@@ -3,6 +3,7 @@ import cors from "cors";
 import { createExpressMiddleware } from "@trpc/server/adapters/express";
 import { applyWSSHandler } from "@trpc/server/adapters/ws";
 import { WebSocketServer } from "ws";
+import { handleCameraUpgrade } from "./integrations/camera/relay.ts";
 import { appRouter } from "./trpc/router.ts";
 import { createExpressContext, createWebSocketContext, expressResponseMeta } from "./trpc/context.ts";
 import { config } from "./config.ts";
@@ -46,7 +47,9 @@ applyWSSHandler({
     keepAlive: { enabled: true, pingMs: 30000, pongWaitMs: 5000 },
 });
 server.on("upgrade", (req, socket, head) => {
-    if (req.url?.startsWith("/trpc")) {
+    if (req.url?.startsWith("/trpc/camera/")) {
+        void handleCameraUpgrade(req, socket, head);
+    } else if (req.url?.startsWith("/trpc")) {
         wss.handleUpgrade(req, socket, head, (ws) => wss.emit("connection", ws, req));
     } else {
         socket.destroy();

@@ -1,135 +1,107 @@
 import { z } from "zod";
 import type { DB } from "../../db/client.ts";
 import { type DetectorWireEvent } from "./detector-ws.ts";
-export declare const boundingBoxSchema: z.ZodEffects<
-    z.ZodObject<
-        {
-            x: z.ZodNumber;
-            y: z.ZodNumber;
-            width: z.ZodNumber;
-            height: z.ZodNumber;
-            coordinateSpace: z.ZodLiteral<"normalized">;
-        },
-        "strip",
-        z.ZodTypeAny,
-        {
-            width: number;
-            height: number;
-            x: number;
-            y: number;
-            coordinateSpace: "normalized";
-        },
-        {
-            width: number;
-            height: number;
-            x: number;
-            y: number;
-            coordinateSpace: "normalized";
-        }
-    >,
-    {
+export declare const boundingBoxSchema: z.ZodEffects<z.ZodObject<{
+    x: z.ZodNumber;
+    y: z.ZodNumber;
+    width: z.ZodNumber;
+    height: z.ZodNumber;
+    coordinateSpace: z.ZodLiteral<"normalized">;
+}, "strip", z.ZodTypeAny, {
+    width: number;
+    height: number;
+    x: number;
+    y: number;
+    coordinateSpace: "normalized";
+}, {
+    width: number;
+    height: number;
+    x: number;
+    y: number;
+    coordinateSpace: "normalized";
+}>, {
+    width: number;
+    height: number;
+    x: number;
+    y: number;
+    coordinateSpace: "normalized";
+}, {
+    width: number;
+    height: number;
+    x: number;
+    y: number;
+    coordinateSpace: "normalized";
+}>;
+export declare const plateDetectionEventSchema: z.ZodObject<{
+    schemaVersion: z.ZodLiteral<1>;
+    eventId: z.ZodString;
+    cameraId: z.ZodString;
+    capturedAt: z.ZodString;
+    plateNumber: z.ZodNullable<z.ZodString>;
+    confidence: z.ZodNumber;
+    boundingBox: z.ZodNullable<z.ZodEffects<z.ZodObject<{
+        x: z.ZodNumber;
+        y: z.ZodNumber;
+        width: z.ZodNumber;
+        height: z.ZodNumber;
+        coordinateSpace: z.ZodLiteral<"normalized">;
+    }, "strip", z.ZodTypeAny, {
         width: number;
         height: number;
         x: number;
         y: number;
         coordinateSpace: "normalized";
-    },
-    {
+    }, {
         width: number;
         height: number;
         x: number;
         y: number;
         coordinateSpace: "normalized";
-    }
->;
-export declare const plateDetectionEventSchema: z.ZodObject<
-    {
-        schemaVersion: z.ZodLiteral<1>;
-        eventId: z.ZodString;
-        cameraId: z.ZodString;
-        capturedAt: z.ZodString;
-        plateNumber: z.ZodNullable<z.ZodString>;
-        confidence: z.ZodNumber;
-        boundingBox: z.ZodNullable<
-            z.ZodEffects<
-                z.ZodObject<
-                    {
-                        x: z.ZodNumber;
-                        y: z.ZodNumber;
-                        width: z.ZodNumber;
-                        height: z.ZodNumber;
-                        coordinateSpace: z.ZodLiteral<"normalized">;
-                    },
-                    "strip",
-                    z.ZodTypeAny,
-                    {
-                        width: number;
-                        height: number;
-                        x: number;
-                        y: number;
-                        coordinateSpace: "normalized";
-                    },
-                    {
-                        width: number;
-                        height: number;
-                        x: number;
-                        y: number;
-                        coordinateSpace: "normalized";
-                    }
-                >,
-                {
-                    width: number;
-                    height: number;
-                    x: number;
-                    y: number;
-                    coordinateSpace: "normalized";
-                },
-                {
-                    width: number;
-                    height: number;
-                    x: number;
-                    y: number;
-                    coordinateSpace: "normalized";
-                }
-            >
-        >;
-        snapshotUrl: z.ZodOptional<z.ZodEffects<z.ZodString, string, string>>;
-    },
-    "strip",
-    z.ZodTypeAny,
-    {
-        cameraId: string;
-        plateNumber: string | null;
-        confidence: number;
-        boundingBox: {
-            width: number;
-            height: number;
-            x: number;
-            y: number;
-            coordinateSpace: "normalized";
-        } | null;
-        capturedAt: string;
-        eventId: string;
-        schemaVersion: 1;
-        snapshotUrl?: string | undefined;
-    },
-    {
-        cameraId: string;
-        plateNumber: string | null;
-        confidence: number;
-        boundingBox: {
-            width: number;
-            height: number;
-            x: number;
-            y: number;
-            coordinateSpace: "normalized";
-        } | null;
-        capturedAt: string;
-        eventId: string;
-        schemaVersion: 1;
-        snapshotUrl?: string | undefined;
-    }
->;
+    }>, {
+        width: number;
+        height: number;
+        x: number;
+        y: number;
+        coordinateSpace: "normalized";
+    }, {
+        width: number;
+        height: number;
+        x: number;
+        y: number;
+        coordinateSpace: "normalized";
+    }>>;
+    snapshotUrl: z.ZodOptional<z.ZodEffects<z.ZodString, string, string>>;
+}, "strip", z.ZodTypeAny, {
+    cameraId: string;
+    plateNumber: string | null;
+    confidence: number;
+    boundingBox: {
+        width: number;
+        height: number;
+        x: number;
+        y: number;
+        coordinateSpace: "normalized";
+    } | null;
+    capturedAt: string;
+    eventId: string;
+    schemaVersion: 1;
+    snapshotUrl?: string | undefined;
+}, {
+    cameraId: string;
+    plateNumber: string | null;
+    confidence: number;
+    boundingBox: {
+        width: number;
+        height: number;
+        x: number;
+        y: number;
+        coordinateSpace: "normalized";
+    } | null;
+    capturedAt: string;
+    eventId: string;
+    schemaVersion: 1;
+    snapshotUrl?: string | undefined;
+}>;
 export type PlateDetectionEvent = z.infer<typeof plateDetectionEventSchema>;
 export interface DetectionQuery {
     cameraId?: string;

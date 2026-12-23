@@ -17,7 +17,8 @@ import {
 } from "@mui/material";
 import { api, refresh } from "../../services/api";
 import { DataTable, Page, QueryState } from "../../shared/ui";
-import { dateTime, labels } from "../../shared/format";
+import { dateTime, errorMessage, labels, money } from "../../shared/format";
+import { newIdempotencyKey, parseTopUpAmount } from "../customer/wallet";
 
 type Role = "ADMIN" | "OPERATOR" | "VIEWER" | "CUSTOMER";
 export function AdminPage({ canWrite }: { canWrite: boolean }) {
@@ -32,6 +33,20 @@ export function AdminPage({ canWrite }: { canWrite: boolean }) {
         [role, setRole] = useState<Role>("OPERATOR"),
         [password, setPassword] = useState(""),
         [isActive, setActive] = useState(true);
+    const [walletUser, setWalletUser] = useState<{ id: string; username: string; balanceVnd: number }>();
+    const [amount, setAmount] = useState("");
+    const [topUpKey, setTopUpKey] = useState("");
+    const [credited, setCredited] = useState("");
+    const parsed = parseTopUpAmount(amount);
+    const topUp = useMutation({
+        mutationFn: (input: { userId: string; amountVnd: number; idempotencyKey: string }) =>
+            api.admin.topUpWallet.mutate(input),
+        onSuccess: async (_, input) => {
+            setCredited(`Đã nạp ${money(input.amountVnd)} vào ví @${walletUser?.username}.`);
+            setWalletUser(undefined);
+            await refresh();
+        },
+    });
     const users = useQuery({
         queryKey: ["admin-users", search, page],
         queryFn: () => api.admin.users.query({ search, page, limit: 20 }),
@@ -90,6 +105,11 @@ export function AdminPage({ canWrite }: { canWrite: boolean }) {
                 }}
                 sx={{ maxWidth: 400 }}
             />
+            {credited && (
+                <Alert severity="success" onClose={() => setCredited("")}>
+                    {credited}
+                </Alert>
+            )}
             <QueryState pending={users.isPending} error={users.error} retry={users.refetch} />
             {users.data && (
                 <DataTable
@@ -102,14 +122,29 @@ export function AdminPage({ canWrite }: { canWrite: boolean }) {
                         { label: "Họ tên", render: (u) => u.fullName },
                         { label: "Email", render: (u) => u.email || "—" },
                         { label: "Vai trò", render: (u) => labels[u.role] },
+                        { label: "Số dư ví", render: (u) => (u.role === "CUSTOMER" ? money(u.balanceVnd) : "—") },
                         { label: "Trạng thái", render: (u) => (u.isActive ? "Hoạt động" : "Đã khóa") },
                         {
                             label: "Thao tác",
                             render: (u) =>
                                 canWrite ? (
-                                    <Button startIcon={<EditIcon />} onClick={() => open(u)}>
-                                        Sửa
-                                    </Button>
+                                    <Stack direction="row" spacing={1}>
+                                        <Button startIcon={<EditIcon />} onClick={() => open(u)}>
+                                            Sửa
+                                        </Button>
+                                        {u.role === "CUSTOMER" && u.isActive && (
+                                            <Button
+                                                onClick={() => {
+                                                    topUp.reset();
+                                                    setAmount("");
+                                                    setTopUpKey(newIdempotencyKey());
+                                                    setWalletUser(u);
+                                                }}
+                                            >
+                                                Nạp tiền
+                                            </Button>
+                                        )}
+                                    </Stack>
                                 ) : (
                                     "Chỉ xem"
                                 ),
@@ -137,6 +172,56 @@ export function AdminPage({ canWrite }: { canWrite: boolean }) {
                     ]}
                 />
             )}
+            <Dialog
+                open={!!walletUser}
+                onClose={() => !topUp.isPending && setWalletUser(undefined)}
+                fullWidth
+                maxWidth="xs"
+            >
+                <Stack
+                    component="form"
+                    onSubmit={(event) => {
+                        event.preventDefault();
+                        if (!walletUser || !parsed.amountVnd || topUp.isPending) return;
+                        topUp.mutate({ userId: walletUser.id, amountVnd: parsed.amountVnd, idempotencyKey: topUpKey });
+                    }}
+                >
+                    <DialogTitle>Nạp tiền cho @{walletUser?.username}</DialogTitle>
+                    <DialogContent>
+                        <Stack spacing={2} sx={{ pt: 1 }}>
+                            <div>Số dư hiện tại: {money(walletUser?.balanceVnd ?? 0)}</div>
+                            <TextField
+                                autoFocus
+                                required
+                                label="Số tiền (VND)"
+                                value={amount}
+                                disabled={topUp.isPending}
+                                error={!!amount && !!parsed.error}
+                                helperText={
+                                    amount && parsed.error ? parsed.error : "Chỉ xác nhận sau khi đã nhận tiền."
+                                }
+                                slotProps={{ htmlInput: { inputMode: "numeric", maxLength: 16 } }}
+                                onChange={(event) => {
+                                    if (parseTopUpAmount(event.target.value).amountVnd !== parsed.amountVnd) {
+                                        setTopUpKey(newIdempotencyKey());
+                                    }
+                                    setAmount(event.target.value);
+                                    topUp.reset();
+                                }}
+                            />
+                            {topUp.error && <Alert severity="error">{errorMessage(topUp.error)}</Alert>}
+                        </Stack>
+                    </DialogContent>
+                    <DialogActions>
+                        <Button disabled={topUp.isPending} onClick={() => setWalletUser(undefined)}>
+                            Hủy
+                        </Button>
+                        <Button type="submit" variant="contained" disabled={topUp.isPending || !parsed.amountVnd}>
+                            Xác nhận nạp
+                        </Button>
+                    </DialogActions>
+                </Stack>
+            </Dialog>
             <Dialog open={editing} onClose={() => setEditing(false)} fullWidth maxWidth="sm">
                 <Stack
                     component="form"

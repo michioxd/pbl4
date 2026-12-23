@@ -173,7 +173,7 @@ export const gatesRouter = router({
         if (!camera?.isActive) throw new TRPCError({ code: "NOT_FOUND", message: "Không tìm thấy camera hoạt động" });
         return {
             mode: "mock" as const,
-            access: await cameraProvider.getStreamAccess(camera.providerCameraId ?? camera.id),
+            access: await cameraProvider.getStreamAccess(camera.id),
             status: await cameraProvider.getCameraStatus(camera.providerCameraId ?? camera.id),
         };
     }),

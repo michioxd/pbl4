@@ -108,7 +108,14 @@ const replayTopUp = (existing: { id: string; amountVnd: number; balanceAfterVnd:
     return { transactionId: existing.id, balanceVnd: existing.balanceAfterVnd, duplicate: true };
 };
 
-export async function topUpWallet(db: DB, userId: string, amountVnd: number, idempotencyKey: string) {
+export async function topUpWallet(
+    db: DB,
+    userId: string,
+    amountVnd: number,
+    idempotencyKey: string,
+    admin?: { id: string; username: string },
+) {
+    if (admin) idempotencyKey = `admin:${idempotencyKey}`;
     const findExisting = (client: DB | Tx) =>
         client
             .select({
@@ -122,17 +129,19 @@ export async function topUpWallet(db: DB, userId: string, amountVnd: number, ide
     const [existing] = await findExisting(db);
     if (existing) return replayTopUp(existing, amountVnd);
 
-    const result = await paymentProvider.initiatePayment({
-        amountVnd,
-        idempotencyKey: `topup-${userId}-${idempotencyKey}`,
-        description: "Nạp tiền vào ví",
-    });
+    const result = admin
+        ? { status: "SUCCESS", providerRef: "MANUAL" }
+        : await paymentProvider.initiatePayment({
+              amountVnd,
+              idempotencyKey: `topup-${userId}-${idempotencyKey}`,
+              description: "Nạp tiền vào ví",
+          });
     if (result.status !== "SUCCESS")
         throw new TRPCError({ code: "BAD_GATEWAY", message: "Nạp tiền chưa thành công, vui lòng thử lại" });
 
     return db.transaction(async (tx) => {
         const [user] = await tx
-            .select({ balanceVnd: users.balanceVnd })
+            .select({ balanceVnd: users.balanceVnd, role: users.role, isActive: users.isActive })
             .from(users)
             .where(eq(users.id, userId))
             .for("update");
@@ -140,6 +149,12 @@ export async function topUpWallet(db: DB, userId: string, amountVnd: number, ide
         // Re-checked under the user lock: a concurrent request with this key has committed by now.
         const [duplicate] = await findExisting(tx);
         if (duplicate) return replayTopUp(duplicate, amountVnd);
+        if (admin && (user.role !== "CUSTOMER" || !user.isActive)) {
+            throw new TRPCError({
+                code: "BAD_REQUEST",
+                message: "Chỉ có thể nạp tiền cho tài khoản khách hàng đang hoạt động",
+            });
+        }
         const balanceVnd = user.balanceVnd + amountVnd;
         if (balanceVnd > MAX_BALANCE_VND)
             throw new TRPCError({ code: "BAD_REQUEST", message: "Số dư ví vượt quá hạn mức cho phép" });
@@ -155,6 +170,16 @@ export async function topUpWallet(db: DB, userId: string, amountVnd: number, ide
                 idempotencyKey,
             })
             .returning({ id: walletTransactions.id });
+        if (admin) {
+            await tx.insert(auditLogs).values({
+                actorId: admin.id,
+                actorUsername: admin.username,
+                action: "admin.wallet.topup",
+                resourceType: "wallet_transaction",
+                resourceId: transaction!.id,
+                reason: `Nạp thủ công ${amountVnd} VND cho tài khoản ${userId}`,
+            });
+        }
         return { transactionId: transaction!.id, balanceVnd, duplicate: false };
     });
 }
