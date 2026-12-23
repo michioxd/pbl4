@@ -4,6 +4,7 @@
 #include <esp_system.h>
 #include <lwip/sockets.h>
 
+#include <freertos/semphr.h>
 #include <atomic>
 
 #include "camera_config.h"
@@ -13,26 +14,33 @@
 #include "network_config.h"
 #endif
 
+extern const uint8_t errorJpegStart[] asm("_binary_cam_error_jpg_start");
+extern const uint8_t errorJpegEnd[] asm("_binary_cam_error_jpg_end");
+
 namespace
 {
     constexpr uint16_t httpPort = 81;
     constexpr uint8_t statusLed = 33; // AI-Thinker red LED, active low.
+    constexpr uint32_t cameraRetryMs = 3000, errorFrameIntervalMs = 1000;
     constexpr char streamResponse[] = "HTTP/1.1 200 OK\r\n"
                                       "Content-Type: multipart/x-mixed-replace; boundary=frame\r\n"
                                       "Cache-Control: no-store\r\nConnection: close\r\n\r\n";
 
     TaskHandle_t streamTask;
+    TaskHandle_t recoveryTask;
+    // Keep snapshots and streams concurrent; reinitialization must exclude both.
+    SemaphoreHandle_t captureMutex, streamMutex;
     std::atomic<bool> streamActive{false};
     const char *sensorName = "unknown";
     uint16_t sensorPid;
     unsigned width;
     unsigned height;
-    bool cameraReady;
+    std::atomic<bool> cameraReady{false};
     bool httpReady;
 
     void updateStatusLed()
     {
-        const bool on = cameraReady && (WiFi.status() == WL_CONNECTED ? httpReady : (millis() / 500) % 2 == 0);
+        const bool on = cameraReady.load() && (WiFi.status() == WL_CONNECTED ? httpReady : (millis() / 500) % 2 == 0);
         digitalWrite(statusLed, on ? LOW : HIGH);
     }
 
@@ -118,19 +126,47 @@ namespace
         const auto &size = resolution[sensor->status.framesize];
         width = size.width;
         height = size.height;
-        Serial.printf("Camera: %s (PID 0x%04x), %ux%u JPEG\n", sensorName, unsigned(sensorPid), width, height);
 
         // SCCB detection does not prove that the parallel image bus works.
         camera_fb_t *frame = esp_camera_fb_get();
-        if (frame)
-        {
-            esp_camera_fb_return(frame);
-        }
-        else
+        if (!frame)
         {
             Serial.printf("Camera %s: first JPEG timed out; check ribbon, power, and XCLK\n", sensorName);
+            esp_camera_deinit();
+            return false;
         }
+        esp_camera_fb_return(frame);
+        Serial.printf("Camera: %s (PID 0x%04x), %ux%u JPEG\n", sensorName, unsigned(sensorPid), width, height);
         return true;
+    }
+
+    void recoverCamera(void *)
+    {
+        bool driverActive = false;
+        for (;;)
+        {
+            xSemaphoreTake(captureMutex, portMAX_DELAY);
+            xSemaphoreTake(streamMutex, portMAX_DELAY);
+            if (driverActive)
+                esp_camera_deinit();
+            driverActive = initCamera();  // The driver pulses PWDN on each attempt.
+            cameraReady.store(driverActive);
+            xSemaphoreGive(streamMutex);
+            xSemaphoreGive(captureMutex);
+            if (driverActive)
+                ulTaskNotifyTake(pdTRUE, portMAX_DELAY);
+            else
+                delay(cameraRetryMs);
+        }
+    }
+
+    void frameTimedOut()
+    {
+        if (cameraReady.exchange(false))
+        {
+            Serial.println("Camera frame timed out; reinitializing");
+            xTaskNotifyGive(recoveryTask);
+        }
     }
 
     esp_err_t unavailable(httpd_req_t *req, const char *reason)
@@ -142,32 +178,42 @@ namespace
 
     esp_err_t capture(httpd_req_t *req)
     {
-        camera_fb_t *frame = cameraReady ? esp_camera_fb_get() : nullptr;
-        if (!frame)
+        if (!cameraReady.load() || xSemaphoreTake(captureMutex, 0) != pdTRUE)
             return unavailable(req, "Camera frame unavailable\n");
+        camera_fb_t *frame = cameraReady.load() ? esp_camera_fb_get() : nullptr;
+        if (!frame)
+        {
+            frameTimedOut();
+            xSemaphoreGive(captureMutex);
+            return unavailable(req, "Camera frame unavailable\n");
+        }
         httpd_resp_set_type(req, "image/jpeg");
         httpd_resp_set_hdr(req, "Cache-Control", "no-store");
         const esp_err_t err = httpd_resp_send(req, reinterpret_cast<const char *>(frame->buf), frame->len);
         esp_camera_fb_return(frame);
+        xSemaphoreGive(captureMutex);
         return err;
     }
 
     esp_err_t status(httpd_req_t *req)
     {
+        const bool locked = cameraReady.load() && xSemaphoreTake(captureMutex, 0) == pdTRUE;
+        const bool ready = locked && cameraReady.load();
         char body[224];
         const int len = snprintf(body, sizeof(body),
                                  "camera_ready: %s\nsensor: %s\npid: 0x%04x\nresolution: %ux%u\nstream_clients: %u\n"
                                  "rssi: %d\nfree_heap: %u\nfree_psram: %u\n",
-                                 cameraReady ? "yes" : "no", sensorName, unsigned(sensorPid), width, height,
+                                 ready ? "yes" : "no", ready ? sensorName : "unknown", ready ? unsigned(sensorPid) : 0,
+                                 ready ? width : 0, ready ? height : 0,
                                  unsigned(streamActive.load()), WiFi.RSSI(), unsigned(ESP.getFreeHeap()), unsigned(ESP.getFreePsram()));
+        if (locked)
+            xSemaphoreGive(captureMutex);
         httpd_resp_set_type(req, "text/plain");
         return httpd_resp_send(req, body, len);
     }
 
     esp_err_t startStream(httpd_req_t *req)
     {
-        if (!cameraReady)
-            return unavailable(req, "Camera unavailable\n");
         if (streamActive.load())
             return unavailable(req, "Stream in use\n");
 
@@ -182,10 +228,14 @@ namespace
         return ESP_OK;
     }
 
-    bool sendFrame(int fd, char *header, size_t headerLen, const camera_fb_t &frame)
+    bool sendFrame(int fd, bool started, const uint8_t *jpeg, size_t size)
     {
+        char header[sizeof(streamResponse) + 80];
+        const int len = snprintf(header, sizeof(header),
+                                 "%s--frame\r\nContent-Type: image/jpeg\r\nContent-Length: %u\r\n\r\n",
+                                 started ? "" : streamResponse, unsigned(size));
         char trailer[] = "\r\n";
-        iovec parts[] = {{header, headerLen}, {frame.buf, frame.len}, {trailer, 2}};
+        iovec parts[] = {{header, size_t(len)}, {const_cast<uint8_t *>(jpeg), size}, {trailer, 2}};
         msghdr message{};
         message.msg_iov = parts;
         message.msg_iovlen = 3;
@@ -215,28 +265,39 @@ namespace
     void streamFrames(httpd_req_t *req)
     {
         const int fd = httpd_req_to_sockfd(req);
+        const size_t errorJpegSize = reinterpret_cast<uintptr_t>(errorJpegEnd) - reinterpret_cast<uintptr_t>(errorJpegStart);
+        bool wasLive = cameraReady.load();
         bool started = false;
         while (WiFi.status() == WL_CONNECTED)
         {
-            camera_fb_t *frame = esp_camera_fb_get();
-            if (!frame)
+            bool live = false, sent = false;
+            if (cameraReady.load() && xSemaphoreTake(streamMutex, 0) == pdTRUE)
             {
-                Serial.printf("MJPEG %s: frame capture timed out\n", sensorName);
-                if (!started)
-                    unavailable(req, "Camera frame unavailable\n");
-                break;
+                if (cameraReady.load())
+                {
+                    if (camera_fb_t *frame = esp_camera_fb_get())
+                    {
+                        live = true;
+                        sent = sendFrame(fd, started, frame->buf, frame->len);
+                        esp_camera_fb_return(frame);
+                    }
+                    else
+                        frameTimedOut();
+                }
+                xSemaphoreGive(streamMutex);
             }
-
-            char header[sizeof(streamResponse) + 80];
-            const int len = snprintf(header, sizeof(header),
-                                     "%s--frame\r\nContent-Type: image/jpeg\r\nContent-Length: %u\r\n\r\n",
-                                     started ? "" : streamResponse, unsigned(frame->len));
-            // Queue the entire multipart part in one socket write, without copying the JPEG.
-            const bool sent = sendFrame(fd, header, len, *frame);
-            esp_camera_fb_return(frame);
+            if (!live)
+                sent = sendFrame(fd, started, errorJpegStart, errorJpegSize);
+            if (live != wasLive)
+            {
+                updateStatusLed();
+                wasLive = live;
+            }
             if (!sent)
                 break;
             started = true;
+            if (!live)
+                delay(errorFrameIntervalMs);
         }
         // Shut down while the async request still owns its fd; HTTPD closes it.
         shutdown(fd, SHUT_RDWR);
@@ -280,7 +341,12 @@ void setup()
     digitalWrite(statusLed, HIGH);
     pinMode(4, OUTPUT);
     digitalWrite(4, LOW);
-    cameraReady = initCamera();
+    captureMutex = xSemaphoreCreateMutex();
+    streamMutex = xSemaphoreCreateMutex();
+    // Camera interrupt allocation and cleanup must stay on the same core.
+    if (!captureMutex || !streamMutex ||
+        xTaskCreatePinnedToCore(recoverCamera, "camera", 6144, nullptr, 1, &recoveryTask, xPortGetCoreID()) != pdPASS)
+        Serial.println("Cannot start camera recovery task");
 
     if (!networkConfig::ssid[0])
     {

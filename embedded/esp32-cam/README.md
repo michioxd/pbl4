@@ -30,8 +30,9 @@ pio run -t upload --upload-port COM3
 pio device monitor -p COM3 -b 115200
 ```
 
-Replace `COM3` with your adapter port. UART prints the sensor model, PID,
-resolution, stream URL, and errors. Use a stable 5 V supply and 3.3 V UART logic with common
+Replace `COM3` with your adapter port. UART prints the stream URL when HTTP
+starts and reports the sensor model, PID, and resolution when a JPEG is ready.
+Use a stable 5 V supply and 3.3 V UART logic with common
 ground. For manual flashing, hold GPIO0 low during reset to enter the bootloader;
 release it and reset after uploading. The GPIO4 flash stays off.
 
@@ -46,6 +47,15 @@ It stays off if camera initialization or server setup failed.
 | `http://CAMERA_IP:81/stream` | Multipart MJPEG, one viewer at a time |
 | `http://CAMERA_IP:81/capture` | One native JPEG, also available during streaming |
 | `http://CAMERA_IP:81/status` | Sensor, resolution, active viewer count, RSSI, and free memory |
+
+If initialization fails or a frame capture times out, `/stream` shows the
+embedded `cam-error.jpg` once per second while the camera retries in the
+background. Once frames return, the same stream resumes live video. `/status`
+reports `camera_ready: no` and `/capture` returns HTTP 503 during recovery.
+
+`/stream` returns HTTP 503 with `Stream in use` if another viewer already owns
+it, or `Cannot start stream` if the server cannot open a session. Close direct
+stream viewers before starting the relay; `/capture` works alongside it.
 
 Point the relay's `source_url` at `/stream`. There is no RTSP, WebUI, or access
 point. HTTP is plaintext and unauthenticated; keep it on a trusted LAN and do

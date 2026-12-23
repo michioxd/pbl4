@@ -4,6 +4,8 @@ import { projectBoundingBox, readBoundingBox } from "./cameraOverlay";
 
 type Detection = { cameraId: string | null; capturedAt: string; plateNumber: string | null; boundingBox?: unknown };
 
+const playbackTimeoutMs = 5000;
+
 export function CameraPreview({
     cameraId,
     streamUrl = null,
@@ -32,7 +34,22 @@ export function CameraPreview({
         let animation = 0;
         let cancelled = false;
         let decoding = false;
-        let timer: number | undefined;
+        let retryTimer: number | undefined;
+        let playbackTimer: number | undefined;
+        let lastFrameAt = performance.now();
+        let playbackFailed = false;
+        setPlaybackError(false);
+
+        const checkPlayback = () => {
+            const remaining = playbackTimeoutMs - (performance.now() - lastFrameAt);
+            if (remaining > 0) {
+                playbackTimer = window.setTimeout(checkPlayback, remaining);
+            } else {
+                playbackFailed = true;
+                setPlaybackError(true);
+            }
+        };
+        playbackTimer = window.setTimeout(checkPlayback, playbackTimeoutMs);
         let socket: WebSocket;
         let latestBitmap: ImageBitmap | null = null;
 
@@ -107,7 +124,9 @@ export function CameraPreview({
         };
 
         const connect = () => {
-            socket = new WebSocket(streamUrl);
+            const url = new URL(streamUrl, window.location.origin);
+            url.protocol = window.location.protocol === "https:" ? "wss:" : "ws:";
+            socket = new WebSocket(url);
             socket.binaryType = "arraybuffer";
             socket.onmessage = async ({ data }) => {
                 if (cancelled || decoding || !(data instanceof ArrayBuffer) || data.byteLength < 32) return;
@@ -125,24 +144,23 @@ export function CameraPreview({
                         const old = latestBitmap;
                         latestBitmap = bitmap;
                         old?.close();
-                        setPlaybackError(false);
+                        lastFrameAt = performance.now();
+                        if (playbackFailed) {
+                            playbackFailed = false;
+                            setPlaybackError(false);
+                            playbackTimer = window.setTimeout(checkPlayback, playbackTimeoutMs);
+                        }
                     } else {
                         bitmap.close();
                     }
                 } catch {
-                    if (!cancelled) setPlaybackError(true);
+                    // Skip a corrupt frame; the watchdog reports sustained loss of video.
                 } finally {
                     decoding = false;
                 }
             };
-            socket.onerror = () => {
-                if (!cancelled) setPlaybackError(true);
-            };
             socket.onclose = () => {
-                if (!cancelled) {
-                    setPlaybackError(true);
-                    timer = window.setTimeout(connect, 5000);
-                }
+                if (!cancelled) retryTimer = window.setTimeout(connect, 5000);
             };
         };
 
@@ -154,7 +172,8 @@ export function CameraPreview({
 
         return () => {
             cancelled = true;
-            window.clearTimeout(timer);
+            window.clearTimeout(retryTimer);
+            window.clearTimeout(playbackTimer);
             socket.close();
             cancelAnimationFrame(animation);
             observer.disconnect();
@@ -191,7 +210,7 @@ export function CameraPreview({
                     </Box>
                 )}
             </Box>
-            {playbackError && (
+            {streamUrl && playbackError && (
                 <Alert
                     severity="warning"
                     action={

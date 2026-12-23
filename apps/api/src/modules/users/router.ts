@@ -4,6 +4,7 @@ import { eq, ilike, count, desc } from "drizzle-orm";
 import bcrypt from "bcryptjs";
 import { router, adminProcedure } from "../../trpc/trpc.ts";
 import { users } from "../../db/schema/index.ts";
+import { MAX_BALANCE_VND, topUpWallet } from "../customer/wallet.ts";
 
 const paginationInput = z.object({
     search: z.string().optional(),
@@ -26,6 +27,7 @@ export const usersRouter = router({
                     email: users.email,
                     role: users.role,
                     isActive: users.isActive,
+                    balanceVnd: users.balanceVnd,
                     createdAt: users.createdAt,
                 })
                 .from(users)
@@ -37,6 +39,18 @@ export const usersRouter = router({
         ]);
         return { items, total: Number(totals[0]?.total ?? 0) };
     }),
+
+    topUpWallet: adminProcedure
+        .input(
+            z.object({
+                userId: z.string().uuid(),
+                amountVnd: z.number().int().min(1000).max(MAX_BALANCE_VND),
+                idempotencyKey: z.string().regex(/^[a-f0-9]{32}$/),
+            }),
+        )
+        .mutation(({ ctx, input }) =>
+            topUpWallet(ctx.db, input.userId, input.amountVnd, input.idempotencyKey, ctx.user),
+        ),
 
     saveUser: adminProcedure
         .input(

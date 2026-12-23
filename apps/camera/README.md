@@ -38,11 +38,12 @@ source_url = "http://192.168.1.102:81/stream"
 Replace the example URLs with the full actual MJPEG URLs (including port and path).
 FFmpeg pulls each source once per relay, independent of browser connections.
 Run only one relay per ESP32 and close direct camera previews: the firmware serves
-one stream at a time. A second reader can wait for HTTP headers and time out.
+one stream at a time. A second reader can receive HTTP 503 (`Stream in use`).
 HTTP MJPEG input uses the multipart demuxer and forwards original JPEG packets
 without decoding, resizing or re-encoding.
-Startup has a 15-second first-frame deadline; subsequent complete frames have
-a five-second deadline. EOF, pipe errors and deadline expiry are distinguished
+Startup has a 15-second first-frame deadline. The gap between complete JPEGs
+can be up to ten seconds for HTTP MJPEG, or five for RTSP and local webcams.
+EOF, pipe errors and deadline expiry are distinguished
 from FFmpeg exits. Run `cargo test raw_mjpeg_copy_preserves_frames -- --ignored`
 with FFmpeg on PATH to check byte-for-byte JPEG passthrough.
 If direct HTTP also stalls, relay/muxer changes cannot restore the missing frames:
@@ -51,10 +52,12 @@ HTTP MJPEG preserves source resolution and frame cadence. Local webcams encode
 MJPEG at 10 FPS. RTSP pulls the first video stream over TCP and FFmpeg encodes it
 as JPEG at `max_fps`; audio is ignored. Browser preview uses WebSocket only;
 the WebRTC offer endpoint and WebRTC/RTP dependencies have been removed.
-If a stream ends or produces no valid frame for five seconds, the relay shows
-seven-color SMPTE dummy bars while retrying the source every five seconds.
-The first valid frame switches preview back to the source automatically, without
-reopening the browser WebSocket. FFmpeg is required for dummy generation.
+The relay shows the embedded `assets/no.png` until the first valid camera frame.
+FFmpeg encodes it as a centered, aspect-ratio-preserving JPEG on a black 1280×720
+canvas. No PNG file is needed at runtime. If the source stalls or closes, the
+viewer keeps the last frame for three seconds, then shows the no-signal image
+if no new frame has arrived. Stopped sources are retried every second. The first
+valid frame takes priority again without reopening the viewer connection.
 
 Choose independently for each camera:
 

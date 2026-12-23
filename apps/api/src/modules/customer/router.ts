@@ -114,7 +114,12 @@ export const customerRouter = router({
                     .int("Số tiền phải là số nguyên")
                     .min(1000, "Số tiền nạp tối thiểu là 1.000 đ")
                     .max(MAX_BALANCE_VND, "Số tiền nạp vượt quá hạn mức"),
-                idempotencyKey: z.string().trim().min(8).max(128),
+                idempotencyKey: z
+                    .string()
+                    .trim()
+                    .min(8)
+                    .max(128)
+                    .refine((key) => !key.startsWith("admin:")),
             }),
         )
         .mutation(async ({ ctx, input }) => {

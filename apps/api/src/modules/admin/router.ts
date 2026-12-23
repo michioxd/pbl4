@@ -7,6 +7,7 @@ import { usersRouter } from "../users/router.ts";
 export const adminRouter = router({
     users: usersRouter.list,
     saveUser: usersRouter.saveUser,
+    topUpWallet: usersRouter.topUpWallet,
 
     audit: adminProcedure
         .input(

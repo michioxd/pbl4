@@ -3,13 +3,7 @@ import { config } from "../../config.ts";
 
 export const cameraStreamAccessSchema = z.object({
     protocol: z.literal("websocket"),
-    streamUrl: z
-        .string()
-        .url()
-        .refine((value) => {
-            const u = new URL(value);
-            return ["ws:", "wss:"].includes(u.protocol) && !u.username && !u.password;
-        }, "Đường dẫn phát camera không hợp lệ"),
+    streamUrl: z.string().refine((value) => /^\/trpc\/camera\/live\/[\da-f-]+$/i.test(value)),
     expiresAt: z.string().datetime().optional(),
     metadata: z.record(z.unknown()).optional(),
 });
@@ -27,6 +21,10 @@ const canonicalCameraId = (cameraId: string) => {
     if (cameraId === "seed-camera-exit") return "camera-exit";
     return cameraId;
 };
+
+export function cameraRelayStreamUrl(cameraId: string): string {
+    return `${config.cameraRelayUrl.replace(/\/+$/, "").replace(/^http/, "ws")}/feed/${encodeURIComponent(canonicalCameraId(cameraId))}/live`;
+}
 
 export interface CameraStreamProvider {
     getStreamAccess(cameraId: string): Promise<CameraStreamAccess | null>;
@@ -49,12 +47,9 @@ export class RustCameraProvider implements CameraStreamProvider {
 
     async getStreamAccess(cameraId: string): Promise<CameraStreamAccess | null> {
         if (!config.cameraRelayToken) return null;
-        const providerCameraId = canonicalCameraId(cameraId);
-        const streamUrl = `${this.baseUrl.replace(/^http/, "ws")}/feed/${encodeURIComponent(providerCameraId)}/live?token=${encodeURIComponent(config.cameraRelayToken)}`;
         return cameraStreamAccessSchema.parse({
             protocol: "websocket",
-            streamUrl,
-            metadata: { relay: this.baseUrl, cameraId: providerCameraId },
+            streamUrl: `/trpc/camera/live/${cameraId}`,
         });
     }
 
