@@ -292,11 +292,7 @@ async function processExit({
                 .from(payments)
                 .where(and(eq(payments.sessionId, session.id), eq(payments.status, "PENDING")))
                 .limit(1);
-            if (pending)
-                await dbClient
-                    .update(payments)
-                    .set(values)
-                    .where(eq(payments.id, pending.id));
+            if (pending) await dbClient.update(payments).set(values).where(eq(payments.id, pending.id));
             else
                 await dbClient
                     .insert(payments)

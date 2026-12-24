@@ -15,7 +15,11 @@ import { audit } from "../audit.ts";
 import { validVietnamesePlate } from "../sessions/rfid-service.ts";
 import { normalizePlate } from "../vehicles/router.ts";
 import { config, isSepayConfigured } from "../../config.ts";
-import { createWalletTopUpIntent, getWalletTopUpIntent, triggerSepayPollNow } from "../../integrations/payments/sepay.ts";
+import {
+    createWalletTopUpIntent,
+    getWalletTopUpIntent,
+    triggerSepayPollNow,
+} from "../../integrations/payments/sepay.ts";
 import { MAX_BALANCE_VND, topUpWallet, type Tx } from "./wallet.ts";
 
 const ACTIVE_SESSION = sql`${parkingSessions.status} NOT IN ('COMPLETED','CANCELLED')`;
@@ -150,12 +154,10 @@ export const customerRouter = router({
         )
         .mutation(({ ctx, input }) => createWalletTopUpIntent(ctx.user.id, input.amountVnd)),
 
-    getTopUpIntent: customerProcedure
-        .input(z.object({ intentId: z.string().uuid() }))
-        .query(({ ctx, input }) => {
-            triggerSepayPollNow();
-            return getWalletTopUpIntent(ctx.user.id, input.intentId);
-        }),
+    getTopUpIntent: customerProcedure.input(z.object({ intentId: z.string().uuid() })).query(({ ctx, input }) => {
+        triggerSepayPollNow();
+        return getWalletTopUpIntent(ctx.user.id, input.intentId);
+    }),
 
     myVehicles: customerProcedure.query(({ ctx }) =>
         ctx.db

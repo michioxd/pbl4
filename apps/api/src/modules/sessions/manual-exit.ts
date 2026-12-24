@@ -125,17 +125,15 @@ export const manualSessionProcedures = {
                         .update(parkingSpaces)
                         .set({ status: "AVAILABLE", updatedAt: now })
                         .where(eq(parkingSpaces.id, session.spaceId));
-                await tx
-                    .insert(auditLogs)
-                    .values({
-                        actorId: ctx.user.id,
-                        actorUsername: ctx.user.username,
-                        action: "SESSION_MANUAL_EXIT",
-                        resourceType: "parking_session",
-                        resourceId: session.id,
-                        reason: input.reason,
-                        after: { paymentStatus, feeVnd, exitGateId: gate.id, walletPaid },
-                    });
+                await tx.insert(auditLogs).values({
+                    actorId: ctx.user.id,
+                    actorUsername: ctx.user.username,
+                    action: "SESSION_MANUAL_EXIT",
+                    resourceType: "parking_session",
+                    resourceId: session.id,
+                    reason: input.reason,
+                    after: { paymentStatus, feeVnd, exitGateId: gate.id, walletPaid },
+                });
                 return { feeVnd, paymentStatus };
             }),
         ),

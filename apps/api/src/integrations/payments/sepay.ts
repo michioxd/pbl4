@@ -56,9 +56,7 @@ export type SepayPollerDeps = {
 };
 
 export type SepayMatchResult =
-    | { kind: "TOPUP"; intent: WalletTopUpIntentRecord }
-    | { kind: "EXIT"; gate: AwaitingExitPayment }
-    | null;
+    { kind: "TOPUP"; intent: WalletTopUpIntentRecord } | { kind: "EXIT"; gate: AwaitingExitPayment } | null;
 
 const intents = new Map<string, WalletTopUpIntentRecord>();
 const processedTxIds = new Set<string>();

@@ -39,13 +39,16 @@ export type SepayPollerDeps = {
         providerRef: string;
     }) => Promise<unknown>;
 };
-export type SepayMatchResult = {
-    kind: "TOPUP";
-    intent: WalletTopUpIntentRecord;
-} | {
-    kind: "EXIT";
-    gate: AwaitingExitPayment;
-} | null;
+export type SepayMatchResult =
+    | {
+          kind: "TOPUP";
+          intent: WalletTopUpIntentRecord;
+      }
+    | {
+          kind: "EXIT";
+          gate: AwaitingExitPayment;
+      }
+    | null;
 export declare function formatSepayTransferMemo(coreCode: string, prefix?: string | undefined): string;
 export declare function buildSepayQrUrl(input: {
     bankCode: string;
@@ -54,9 +57,19 @@ export declare function buildSepayQrUrl(input: {
     description: string;
 }): string;
 export declare function parseSepayDateMs(raw: string): number;
-export declare function normalizeSepayTransactions(payload: unknown, accountNumberFilter?: string): SepayIncomingTransaction[];
-export declare function matchSepayTransaction(tx: SepayIncomingTransaction, pendingTopUps: WalletTopUpIntentRecord[], awaitingExits: AwaitingExitPayment[]): SepayMatchResult;
-export declare function createWalletTopUpIntent(userId: string, amountVnd: number): {
+export declare function normalizeSepayTransactions(
+    payload: unknown,
+    accountNumberFilter?: string,
+): SepayIncomingTransaction[];
+export declare function matchSepayTransaction(
+    tx: SepayIncomingTransaction,
+    pendingTopUps: WalletTopUpIntentRecord[],
+    awaitingExits: AwaitingExitPayment[],
+): SepayMatchResult;
+export declare function createWalletTopUpIntent(
+    userId: string,
+    amountVnd: number,
+): {
     intentId: string;
     status: "COMPLETED" | "PENDING" | "EXPIRED";
     amountVnd: number;
@@ -69,7 +82,10 @@ export declare function createWalletTopUpIntent(userId: string, amountVnd: numbe
     balanceVnd: number | null;
     transactionId: string | null;
 };
-export declare function getWalletTopUpIntent(userId: string, intentId: string): {
+export declare function getWalletTopUpIntent(
+    userId: string,
+    intentId: string,
+): {
     intentId: string;
     status: "COMPLETED" | "PENDING" | "EXPIRED";
     amountVnd: number;

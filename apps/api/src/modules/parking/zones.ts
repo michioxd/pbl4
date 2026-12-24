@@ -25,15 +25,13 @@ export async function saveZone(ctx: Context, input: { id?: string; name: string;
                   .values({ lotId: site.id, name: input.name, floor: input.floor })
                   .returning({ id: parkingZones.id });
         if (!zone) throw new TRPCError({ code: "NOT_FOUND", message: "Không tìm thấy khu vực" });
-        await tx
-            .insert(auditLogs)
-            .values({
-                actorId: ctx.user!.id,
-                actorUsername: ctx.user!.username,
-                action: input.id ? "parking.zone.update" : "parking.zone.add",
-                resourceType: "parking_zone",
-                resourceId: zone.id,
-            });
+        await tx.insert(auditLogs).values({
+            actorId: ctx.user!.id,
+            actorUsername: ctx.user!.username,
+            action: input.id ? "parking.zone.update" : "parking.zone.add",
+            resourceType: "parking_zone",
+            resourceId: zone.id,
+        });
         return zone;
     });
 }
@@ -53,16 +51,14 @@ export async function removeZone(ctx: Context, id: string) {
                 message: "Khu vực còn chỗ đỗ. Hãy xóa hết chỗ đỗ trước khi xóa khu vực.",
             });
         await tx.delete(parkingZones).where(eq(parkingZones.id, id));
-        await tx
-            .insert(auditLogs)
-            .values({
-                actorId: ctx.user!.id,
-                actorUsername: ctx.user!.username,
-                action: "parking.zone.remove",
-                resourceType: "parking_zone",
-                resourceId: id,
-                reason: `Xóa khu vực ${zone.name}`,
-            });
+        await tx.insert(auditLogs).values({
+            actorId: ctx.user!.id,
+            actorUsername: ctx.user!.username,
+            action: "parking.zone.remove",
+            resourceType: "parking_zone",
+            resourceId: id,
+            reason: `Xóa khu vực ${zone.name}`,
+        });
         return { ok: true };
     });
 }

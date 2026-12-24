@@ -1,6 +1,21 @@
 import { useEffect, useState } from "react";
 import { useMutation, useQuery } from "@tanstack/react-query";
-import { Alert, Box, Button, Chip, Grid, MenuItem, Stack, TextField, Typography } from "@mui/material";
+import {
+    Alert,
+    Box,
+    Button,
+    Chip,
+    Dialog,
+    DialogActions,
+    DialogContent,
+    DialogContentText,
+    DialogTitle,
+    Grid,
+    MenuItem,
+    Stack,
+    TextField,
+    Typography,
+} from "@mui/material";
 import { api, realtimeApi, refresh } from "../../services/api";
 import { Panel, QueryState, Status } from "../../shared/ui";
 import { dateTime, money } from "../../shared/format";
@@ -8,6 +23,7 @@ import { CameraPreview } from "./CameraPreview";
 import { PlateCrop } from "./PlateCrop";
 
 type Gate = { id: string; name: string; type: "ENTRY" | "EXIT" | "BOTH"; status: string; isActive: boolean };
+type CashPayment = { gateId: string; sessionId: string; feeVnd: number };
 export function GateCameraPanel({
     title,
     direction,
@@ -38,9 +54,18 @@ export function GateCameraPanel({
             ? workflow.data
             : undefined;
     const cashPayment = direction === "EXIT" ? gateWorkflow?.payment : undefined;
+    const [paymentToConfirm, setPaymentToConfirm] = useState<{ payment: CashPayment; plate?: string | null } | null>(
+        null,
+    );
+    const canConfirmPayment =
+        paymentToConfirm &&
+        canWrite &&
+        gate?.isActive &&
+        gate.id === paymentToConfirm.payment.gateId &&
+        cashPayment?.sessionId === paymentToConfirm.payment.sessionId &&
+        cashPayment.feeVnd === paymentToConfirm.payment.feeVnd;
     const confirmPayment = useMutation({
-        mutationFn: (input: { gateId: string; sessionId: string; feeVnd: number }) =>
-            api.gates.confirmExitPayment.mutate(input),
+        mutationFn: (input: CashPayment) => api.gates.confirmExitPayment.mutate(input),
         onSettled: () => refresh(),
     });
     const cameras = useQuery({
@@ -258,11 +283,7 @@ export function GateCameraPanel({
                             bgcolor: "background.paper",
                         }}
                     >
-                        <Stack
-                            direction={{ xs: "column", sm: "row" }}
-                            spacing={2}
-                            sx={{ alignItems: "center" }}
-                        >
+                        <Stack direction={{ xs: "column", sm: "row" }} spacing={2} sx={{ alignItems: "center" }}>
                             <Box
                                 component="img"
                                 src={cashPayment.qrUrl}
@@ -316,23 +337,52 @@ export function GateCameraPanel({
                     <Button
                         variant="contained"
                         disabled={!gate.isActive || confirmPayment.isPending}
-                        onClick={() => {
-                            const plate = gateWorkflow?.plate;
-                            if (
-                                window.confirm(
-                                    `Xác nhận đã thu ${money(cashPayment.feeVnd)}${plate ? ` cho xe ${plate}` : ""}?`,
-                                )
-                            )
-                                confirmPayment.mutate({
+                        onClick={() =>
+                            setPaymentToConfirm({
+                                payment: {
                                     gateId: gate.id,
                                     sessionId: cashPayment.sessionId,
                                     feeVnd: cashPayment.feeVnd,
-                                });
-                        }}
+                                },
+                                plate: gateWorkflow?.plate,
+                            })
+                        }
                     >
                         {confirmPayment.isPending ? "Đang kiểm tra và mở cổng…" : "Đã thu tiền — mở cổng ra"}
                     </Button>
                 )}
+                <Dialog open={!!paymentToConfirm} onClose={() => setPaymentToConfirm(null)} fullWidth maxWidth="xs">
+                    <DialogTitle>Xác nhận thu tiền mặt</DialogTitle>
+                    <DialogContent>
+                        {paymentToConfirm && (
+                            <DialogContentText>
+                                Xác nhận đã thu {money(paymentToConfirm.payment.feeVnd)}
+                                {paymentToConfirm.plate ? ` cho xe ${paymentToConfirm.plate}` : ""}?
+                            </DialogContentText>
+                        )}
+                        {paymentToConfirm && !canConfirmPayment && (
+                            <Alert severity="warning" sx={{ mt: 1 }}>
+                                Khoản thu không còn khả dụng. Hãy đóng hộp thoại và kiểm tra lại.
+                            </Alert>
+                        )}
+                    </DialogContent>
+                    <DialogActions>
+                        <Button autoFocus onClick={() => setPaymentToConfirm(null)}>
+                            Hủy
+                        </Button>
+                        <Button
+                            variant="contained"
+                            disabled={!canConfirmPayment || confirmPayment.isPending}
+                            onClick={() => {
+                                if (!canConfirmPayment || confirmPayment.isPending) return;
+                                confirmPayment.mutate(paymentToConfirm.payment);
+                                setPaymentToConfirm(null);
+                            }}
+                        >
+                            Xác nhận
+                        </Button>
+                    </DialogActions>
+                </Dialog>
                 <CameraPreview
                     key={camera?.id ?? direction}
                     cameraId={camera?.id ?? ""}

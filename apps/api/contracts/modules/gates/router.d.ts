@@ -1,190 +1,197 @@
 import { z } from "zod";
 import { type RfidProcessStatus } from "../sessions/rfid-events.ts";
-export declare const gatesRouter: import("@trpc/server").TRPCBuiltRouter<{
-    ctx: import("../../trpc/context.ts").Context;
-    meta: object;
-    errorShape: {
-        message: string;
-        data: {
-            stack: undefined;
-            zodError: z.typeToFlattenedError<any, string> | null;
-            code: import("@trpc/server").TRPC_ERROR_CODE_KEY;
-            httpStatus: number;
-            path?: string;
-        };
-        code: import("@trpc/server").TRPC_ERROR_CODE_NUMBER;
-    };
-    transformer: false;
-}, import("@trpc/server").TRPCDecorateCreateRouterOptions<{
-    confirmExitPayment: import("@trpc/server").TRPCMutationProcedure<{
-        input: {
-            gateId: string;
-            sessionId: string;
-            feeVnd: number;
-        };
-        output: import("../sessions/rfid-service.ts").HandleRfidScanResult;
+export declare const gatesRouter: import("@trpc/server").TRPCBuiltRouter<
+    {
+        ctx: import("../../trpc/context.ts").Context;
         meta: object;
-    }>;
-    workflow: import("@trpc/server").TRPCQueryProcedure<{
-        input: {
-            gateId: string;
-            direction: "ENTRY" | "EXIT";
+        errorShape: {
+            message: string;
+            data: {
+                stack: undefined;
+                zodError: z.typeToFlattenedError<any, string> | null;
+                code: import("@trpc/server").TRPC_ERROR_CODE_KEY;
+                httpStatus: number;
+                path?: string;
+            };
+            code: import("@trpc/server").TRPC_ERROR_CODE_NUMBER;
         };
-        output: import("../sessions/gate-workflow.ts").GateWorkflow;
-        meta: object;
-    }>;
-    rfidStatus: import("@trpc/server").TRPCSubscriptionProcedure<{
-        input: {
-            gateId: string;
-        };
-        output: AsyncIterable<RfidProcessStatus, void, any>;
-        meta: object;
-    }>;
-    preview: import("@trpc/server").TRPCSubscriptionProcedure<{
-        input: void;
-        output: AsyncIterable<{
-            cameraId: string;
-            plateNumber: string | null;
-            confidence: number;
-            boundingBox: {
-                width: number;
-                height: number;
-                x: number;
-                y: number;
-                coordinateSpace: "normalized";
-            } | null;
-            capturedAt: string;
-            eventId: string;
-            schemaVersion: 1;
-            snapshotUrl?: string | undefined;
-        }, void, any>;
-        meta: object;
-    }>;
-    list: import("@trpc/server").TRPCQueryProcedure<{
-        input: {
-            search?: string | undefined;
-            page?: number | undefined;
-        };
-        output: {
-            items: {
+        transformer: false;
+    },
+    import("@trpc/server").TRPCDecorateCreateRouterOptions<{
+        confirmExitPayment: import("@trpc/server").TRPCMutationProcedure<{
+            input: {
+                gateId: string;
+                sessionId: string;
+                feeVnd: number;
+            };
+            output: import("../sessions/rfid-service.ts").HandleRfidScanResult;
+            meta: object;
+        }>;
+        workflow: import("@trpc/server").TRPCQueryProcedure<{
+            input: {
+                gateId: string;
+                direction: "ENTRY" | "EXIT";
+            };
+            output: import("../sessions/gate-workflow.ts").GateWorkflow;
+            meta: object;
+        }>;
+        rfidStatus: import("@trpc/server").TRPCSubscriptionProcedure<{
+            input: {
+                gateId: string;
+            };
+            output: AsyncIterable<RfidProcessStatus, void, any>;
+            meta: object;
+        }>;
+        preview: import("@trpc/server").TRPCSubscriptionProcedure<{
+            input: void;
+            output: AsyncIterable<
+                {
+                    cameraId: string;
+                    plateNumber: string | null;
+                    confidence: number;
+                    boundingBox: {
+                        width: number;
+                        height: number;
+                        x: number;
+                        y: number;
+                        coordinateSpace: "normalized";
+                    } | null;
+                    capturedAt: string;
+                    eventId: string;
+                    schemaVersion: 1;
+                    snapshotUrl?: string | undefined;
+                },
+                void,
+                any
+            >;
+            meta: object;
+        }>;
+        list: import("@trpc/server").TRPCQueryProcedure<{
+            input: {
+                search?: string | undefined;
+                page?: number | undefined;
+            };
+            output: {
+                items: {
+                    id: string;
+                    lotId: string;
+                    name: string;
+                    type: "ENTRY" | "EXIT" | "BOTH";
+                    status: "MAINTENANCE" | "OPEN" | "CLOSED";
+                    isActive: boolean;
+                    createdAt: Date;
+                    updatedAt: Date;
+                }[];
+                total: number;
+            };
+            meta: object;
+        }>;
+        detections: import("@trpc/server").TRPCQueryProcedure<{
+            input: {
+                gateId?: string | undefined;
+                from?: string | undefined;
+                page?: number | undefined;
+                to?: string | undefined;
+            };
+            output: {
+                items: {
+                    id: string;
+                    verified: boolean | null;
+                    verifiedBy: string | null;
+                    verifiedAt: Date | null;
+                    verificationReason: string | null;
+                    externalEventId: string | null;
+                    cameraId: string | null;
+                    gateId: string | null;
+                    plateNumber: string | null;
+                    confidence: string | null;
+                    boundingBox: unknown;
+                    snapshotUrl: string | null;
+                    capturedAt: Date;
+                    createdAt: Date;
+                }[];
+                total: number;
+            };
+            meta: object;
+        }>;
+        save: import("@trpc/server").TRPCMutationProcedure<{
+            input: {
                 id: string;
-                lotId: string;
                 name: string;
-                type: "ENTRY" | "EXIT" | "BOTH";
+                isActive: boolean;
                 status: "MAINTENANCE" | "OPEN" | "CLOSED";
+            };
+            output: {
+                id: string;
+            };
+            meta: object;
+        }>;
+        cameras: import("@trpc/server").TRPCQueryProcedure<{
+            input: {
+                gateId?: string | undefined;
+            };
+            output: {
+                id: string;
+                gateId: string | null;
+                name: string;
+                providerCameraId: string | null;
                 isActive: boolean;
                 createdAt: Date;
-                updatedAt: Date;
             }[];
-            total: number;
-        };
-        meta: object;
-    }>;
-    detections: import("@trpc/server").TRPCQueryProcedure<{
-        input: {
-            gateId?: string | undefined;
-            from?: string | undefined;
-            page?: number | undefined;
-            to?: string | undefined;
-        };
-        output: {
-            items: {
-                id: string;
-                verified: boolean | null;
-                verifiedBy: string | null;
-                verifiedAt: Date | null;
-                verificationReason: string | null;
-                externalEventId: string | null;
-                cameraId: string | null;
-                gateId: string | null;
-                plateNumber: string | null;
-                confidence: string | null;
-                boundingBox: unknown;
-                snapshotUrl: string | null;
-                capturedAt: Date;
-                createdAt: Date;
-            }[];
-            total: number;
-        };
-        meta: object;
-    }>;
-    save: import("@trpc/server").TRPCMutationProcedure<{
-        input: {
-            id: string;
-            name: string;
-            isActive: boolean;
-            status: "MAINTENANCE" | "OPEN" | "CLOSED";
-        };
-        output: {
-            id: string;
-        };
-        meta: object;
-    }>;
-    cameras: import("@trpc/server").TRPCQueryProcedure<{
-        input: {
-            gateId?: string | undefined;
-        };
-        output: {
-            id: string;
-            gateId: string | null;
-            name: string;
-            providerCameraId: string | null;
-            isActive: boolean;
-            createdAt: Date;
-        }[];
-        meta: object;
-    }>;
-    stream: import("@trpc/server").TRPCQueryProcedure<{
-        input: {
-            cameraId: string;
-        };
-        output: {
-            mode: "mock";
-            access: {
-                protocol: "websocket";
-                streamUrl: string;
-                expiresAt?: string | undefined;
-                metadata?: Record<string, unknown> | undefined;
-            } | null;
-            status: {
-                status: "unknown" | "online" | "offline";
-                lastSeenAt?: string | undefined;
+            meta: object;
+        }>;
+        stream: import("@trpc/server").TRPCQueryProcedure<{
+            input: {
+                cameraId: string;
             };
-        };
-        meta: object;
-    }>;
-    ingest: import("@trpc/server").TRPCMutationProcedure<{
-        input: {
-            cameraId: string;
-            plateNumber: string | null;
-            confidence: number;
-            boundingBox: {
-                width: number;
-                height: number;
-                x: number;
-                y: number;
-                coordinateSpace: "normalized";
-            } | null;
-            capturedAt: string;
-            eventId: string;
-            schemaVersion: 1;
-            snapshotUrl?: string | undefined;
-        };
-        output: {
-            id: string;
-            duplicate: boolean;
-        };
-        meta: object;
-    }>;
-    verify: import("@trpc/server").TRPCMutationProcedure<{
-        input: {
-            verified: boolean;
-            reason: string;
-            detectionId: string;
-        };
-        output: {
-            ok: boolean;
-        };
-        meta: object;
-    }>;
-}>>;
+            output: {
+                mode: "mock";
+                access: {
+                    protocol: "websocket";
+                    streamUrl: string;
+                    expiresAt?: string | undefined;
+                    metadata?: Record<string, unknown> | undefined;
+                } | null;
+                status: {
+                    status: "unknown" | "online" | "offline";
+                    lastSeenAt?: string | undefined;
+                };
+            };
+            meta: object;
+        }>;
+        ingest: import("@trpc/server").TRPCMutationProcedure<{
+            input: {
+                cameraId: string;
+                plateNumber: string | null;
+                confidence: number;
+                boundingBox: {
+                    width: number;
+                    height: number;
+                    x: number;
+                    y: number;
+                    coordinateSpace: "normalized";
+                } | null;
+                capturedAt: string;
+                eventId: string;
+                schemaVersion: 1;
+                snapshotUrl?: string | undefined;
+            };
+            output: {
+                id: string;
+                duplicate: boolean;
+            };
+            meta: object;
+        }>;
+        verify: import("@trpc/server").TRPCMutationProcedure<{
+            input: {
+                verified: boolean;
+                reason: string;
+                detectionId: string;
+            };
+            output: {
+                ok: boolean;
+            };
+            meta: object;
+        }>;
+    }>
+>;

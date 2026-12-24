@@ -40,15 +40,13 @@ export async function addSpace(
             .values({ zoneId: zone.id, code, vehicleType: input.vehicleType, status: "AVAILABLE" })
             .returning();
         await updateCounts(tx, zone.id, zone.lotId);
-        await tx
-            .insert(auditLogs)
-            .values({
-                actorId: ctx.user!.id,
-                actorUsername: ctx.user!.username,
-                action: "parking.space.add",
-                resourceType: "parking_space",
-                resourceId: space!.id,
-            });
+        await tx.insert(auditLogs).values({
+            actorId: ctx.user!.id,
+            actorUsername: ctx.user!.username,
+            action: "parking.space.add",
+            resourceType: "parking_space",
+            resourceId: space!.id,
+        });
         return { id: space!.id };
     });
 }
@@ -74,16 +72,14 @@ export async function removeSpace(ctx: Context, id: string) {
         await tx.execute(sql`SELECT id FROM parking_lots WHERE id=${zone.lotId} FOR UPDATE`);
         await tx.delete(parkingSpaces).where(eq(parkingSpaces.id, id));
         await updateCounts(tx, zone.id, zone.lotId);
-        await tx
-            .insert(auditLogs)
-            .values({
-                actorId: ctx.user!.id,
-                actorUsername: ctx.user!.username,
-                action: "parking.space.remove",
-                resourceType: "parking_space",
-                resourceId: id,
-                reason: `Xóa chỗ đỗ ${space.code}`,
-            });
+        await tx.insert(auditLogs).values({
+            actorId: ctx.user!.id,
+            actorUsername: ctx.user!.username,
+            action: "parking.space.remove",
+            resourceType: "parking_space",
+            resourceId: id,
+            reason: `Xóa chỗ đỗ ${space.code}`,
+        });
         return { ok: true };
     });
 }

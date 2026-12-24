@@ -1,67 +1,70 @@
 import { z } from "zod";
-export declare const usersRouter: import("@trpc/server").TRPCBuiltRouter<{
-    ctx: import("../../trpc/context.ts").Context;
-    meta: object;
-    errorShape: {
-        message: string;
-        data: {
-            stack: undefined;
-            zodError: z.typeToFlattenedError<any, string> | null;
-            code: import("@trpc/server").TRPC_ERROR_CODE_KEY;
-            httpStatus: number;
-            path?: string;
+export declare const usersRouter: import("@trpc/server").TRPCBuiltRouter<
+    {
+        ctx: import("../../trpc/context.ts").Context;
+        meta: object;
+        errorShape: {
+            message: string;
+            data: {
+                stack: undefined;
+                zodError: z.typeToFlattenedError<any, string> | null;
+                code: import("@trpc/server").TRPC_ERROR_CODE_KEY;
+                httpStatus: number;
+                path?: string;
+            };
+            code: import("@trpc/server").TRPC_ERROR_CODE_NUMBER;
         };
-        code: import("@trpc/server").TRPC_ERROR_CODE_NUMBER;
-    };
-    transformer: false;
-}, import("@trpc/server").TRPCDecorateCreateRouterOptions<{
-    list: import("@trpc/server").TRPCQueryProcedure<{
-        input: {
-            search?: string | undefined;
-            limit?: number | undefined;
-            page?: number | undefined;
-        };
-        output: {
-            items: {
-                id: string;
+        transformer: false;
+    },
+    import("@trpc/server").TRPCDecorateCreateRouterOptions<{
+        list: import("@trpc/server").TRPCQueryProcedure<{
+            input: {
+                search?: string | undefined;
+                limit?: number | undefined;
+                page?: number | undefined;
+            };
+            output: {
+                items: {
+                    id: string;
+                    username: string;
+                    fullName: string;
+                    email: string | null;
+                    role: "ADMIN" | "OPERATOR" | "VIEWER" | "CUSTOMER";
+                    isActive: boolean;
+                    balanceVnd: number;
+                    createdAt: Date;
+                }[];
+                total: number;
+            };
+            meta: object;
+        }>;
+        topUpWallet: import("@trpc/server").TRPCMutationProcedure<{
+            input: {
+                userId: string;
+                idempotencyKey: string;
+                amountVnd: number;
+            };
+            output: {
+                transactionId: string;
+                balanceVnd: number;
+                duplicate: boolean;
+            };
+            meta: object;
+        }>;
+        saveUser: import("@trpc/server").TRPCMutationProcedure<{
+            input: {
+                role: "ADMIN" | "OPERATOR" | "VIEWER" | "CUSTOMER";
                 username: string;
                 fullName: string;
-                email: string | null;
-                role: "ADMIN" | "OPERATOR" | "VIEWER" | "CUSTOMER";
-                isActive: boolean;
-                balanceVnd: number;
-                createdAt: Date;
-            }[];
-            total: number;
-        };
-        meta: object;
-    }>;
-    topUpWallet: import("@trpc/server").TRPCMutationProcedure<{
-        input: {
-            userId: string;
-            idempotencyKey: string;
-            amountVnd: number;
-        };
-        output: {
-            transactionId: string;
-            balanceVnd: number;
-            duplicate: boolean;
-        };
-        meta: object;
-    }>;
-    saveUser: import("@trpc/server").TRPCMutationProcedure<{
-        input: {
-            role: "ADMIN" | "OPERATOR" | "VIEWER" | "CUSTOMER";
-            username: string;
-            fullName: string;
-            id?: string | undefined;
-            email?: string | undefined;
-            isActive?: boolean | undefined;
-            password?: string | undefined;
-        };
-        output: {
-            id: string;
-        };
-        meta: object;
-    }>;
-}>>;
+                id?: string | undefined;
+                email?: string | undefined;
+                isActive?: boolean | undefined;
+                password?: string | undefined;
+            };
+            output: {
+                id: string;
+            };
+            meta: object;
+        }>;
+    }>
+>;
